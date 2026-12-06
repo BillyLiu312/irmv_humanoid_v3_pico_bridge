@@ -1,0 +1,43 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CONFIG = json.loads((ROOT / "configs/project.json").read_text())
+ARTIFACTS = ROOT / "artifacts"
+ROBOT = ARTIFACTS / "robot"
+POLICY = ARTIFACTS / "policy/irmv_wbc.onnx"
+SCENE = ARTIFACTS / "scene.xml"
+for folder in (ROOT / "external/sim2real", ROOT / "external/GMR"):
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def write_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    )
+
+
+def require_artifacts() -> None:
+    required = [
+        SCENE, POLICY, POLICY.with_suffix(".yaml"),
+        ROBOT / "config/resolved_parameters.json",
+        ROBOT / "mjcf/irmv_humanoid_train.xml",
+    ]
+    if not all(path.is_file() for path in required):
+        raise RuntimeError(
+            "Download the deployment bundle with "
+            "`bash scripts/irmv_humanoid_v3_download_artifacts.sh`, "
+            "or run `uv run irmv-teleop prepare` beside the original training checkout."
+        )
+    if sha256(POLICY) != CONFIG["policy_sha256"]:
+        raise ValueError("Policy hash differs from the configured frozen training run")

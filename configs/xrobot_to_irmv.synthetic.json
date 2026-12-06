@@ -1,0 +1,589 @@
+{
+  "robot_root_name": "base_link",
+  "human_root_name": "Pelvis",
+  "ground_height": 0.0,
+  "human_height_assumption": 1.3660728881517035,
+  "use_ik_match_table1": true,
+  "use_ik_match_table2": true,
+  "human_scale_table": {
+    "Pelvis": 1.0,
+    "Spine3": 1.0,
+    "Left_Hip": 1.0,
+    "Right_Hip": 1.0,
+    "Left_Knee": 1.0,
+    "Right_Knee": 1.0,
+    "Left_Ankle": 1.0,
+    "Right_Ankle": 1.0,
+    "Left_Foot": 1.0,
+    "Right_Foot": 1.0,
+    "Left_Shoulder": 1.0,
+    "Right_Shoulder": 1.0,
+    "Left_Elbow": 1.0,
+    "Right_Elbow": 1.0,
+    "Left_Wrist": 1.0,
+    "Right_Wrist": 1.0
+  },
+  "ik_match_table1": {
+    "base_link": [
+      "Pelvis",
+      20.0,
+      10.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "torso_link": [
+      "Spine3",
+      0.0,
+      10.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_hip_yaw_link": [
+      "Left_Hip",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_hip_yaw_link": [
+      "Right_Hip",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_knee_link": [
+      "Left_Knee",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_knee_link": [
+      "Right_Knee",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_ankle_pitch_link": [
+      "Left_Ankle",
+      100.0,
+      0.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_ankle_pitch_link": [
+      "Right_Ankle",
+      100.0,
+      0.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_ankle_roll_link": [
+      "Left_Foot",
+      0.0,
+      20.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_ankle_roll_link": [
+      "Right_Foot",
+      0.0,
+      20.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_shoulder_yaw_link": [
+      "Left_Shoulder",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_shoulder_yaw_link": [
+      "Right_Shoulder",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_elbow_link": [
+      "Left_Elbow",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_elbow_link": [
+      "Right_Elbow",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_wrist_end_link": [
+      "Left_Wrist",
+      20.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_wrist_end_link": [
+      "Right_Wrist",
+      20.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ]
+  },
+  "ik_match_table2": {
+    "base_link": [
+      "Pelvis",
+      20.0,
+      10.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "torso_link": [
+      "Spine3",
+      0.0,
+      10.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_hip_yaw_link": [
+      "Left_Hip",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_hip_yaw_link": [
+      "Right_Hip",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_knee_link": [
+      "Left_Knee",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_knee_link": [
+      "Right_Knee",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_ankle_pitch_link": [
+      "Left_Ankle",
+      100.0,
+      0.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_ankle_pitch_link": [
+      "Right_Ankle",
+      100.0,
+      0.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_ankle_roll_link": [
+      "Left_Foot",
+      0.0,
+      20.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_ankle_roll_link": [
+      "Right_Foot",
+      0.0,
+      20.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_shoulder_yaw_link": [
+      "Left_Shoulder",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_shoulder_yaw_link": [
+      "Right_Shoulder",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_elbow_link": [
+      "Left_Elbow",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_elbow_link": [
+      "Right_Elbow",
+      5.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "left_wrist_end_link": [
+      "Left_Wrist",
+      20.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "right_wrist_end_link": [
+      "Right_Wrist",
+      20.0,
+      5.0,
+      [
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ]
+  },
+  "irmv_calibration": {
+    "synthetic": true,
+    "actual_human_height_m": 1.3660728881517035,
+    "robot_height_m": 1.3660728881517035,
+    "position_scale": 1.0,
+    "source_origin_xy": [
+      0.0,
+      0.0
+    ],
+    "source_heading_rad": 0.0,
+    "robot_qpos": [
+      0.0,
+      0.0,
+      0.7719217798464074,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "calibrated_at_ns": 1796279018701629635,
+    "scope": "Numerical initial alignment; contact feasibility and live tracking require validation"
+  }
+}

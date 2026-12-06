@@ -1,0 +1,52 @@
+# irmv_humanoid_v3 独立部署
+
+两个私有仓库分别保存训练控制器和在线桥接。目标运行机器只需本桥接仓库及配套 Release；PartyMimic 仓库用于维护训练、重定向、导出和机器人资产来源。
+
+| 内容 | 位置 |
+| --- | --- |
+| 训练与控制器源码 | https://github.com/BillyLiu312/irmv_humanoid_v3_partymimic |
+| Pico、IK、缓冲、ONNX 推理、MuJoCo 后端 | https://github.com/BillyLiu312/irmv_humanoid_v3_pico_bridge |
+| 冻结运行资源 | 本仓库 Release `irmv_humanoid_v3_deploy_v1` |
+
+## 新机器安装
+
+需要 Linux、Git、Python 3.10 至 3.12、uv。私有仓库和 Release 需要有权限的 GitHub 登录。
+
+```bash
+gh auth login
+gh auth setup-git
+gh repo clone BillyLiu312/irmv_humanoid_v3_pico_bridge
+cd irmv_humanoid_v3_pico_bridge
+bash scripts/setup.sh
+uv run --frozen python scripts/validate.py
+bash scripts/demo.sh replay
+```
+
+`setup.sh` 固定上游 sim2real/GMR 提交并应用补丁，安装锁定 Python 依赖，缺少原训练目录时自动下载部署包。解包前校验 `configs/project.json` 中的 SHA256，随后核对包内逐文件哈希。`artifacts/` 不进入 Git，默认回放从 `artifacts/motions/` 读取。
+
+也可先通过浏览器下载私有 Release 的 `irmv_humanoid_v3_deploy.tar.gz`，离线复制到目标机器后安装：
+
+```bash
+python3 scripts/irmv_humanoid_v3_artifacts.py install /path/to/irmv_humanoid_v3_deploy.tar.gz
+bash scripts/setup.sh
+```
+
+部署包包含 ONNX、配套 YAML、数值样例、SDK manifest、冻结机器人 URDF/MJCF、网格、参数、场景和一条默认行走回放。仅下载 ONNX 不足以运行本桥接。其他回放数据可通过 `--motion /path/to/clip.npz` 指定。实时 Pico 模式不需要训练动作库。
+
+## 接入真实 Pico 与机器人
+
+Pico PC Service、Python binding、全身标定和跨机器连接见 [主运行说明](README.zh-CN.md)。先运行 `calibrate-pico`，再运行 `publish --source pico`。本包的 `sim` 命令始终连接 MuJoCo。
+
+当前没有 IRMV 真机后端。实现 `RobotIO.read_state()` 和 `RobotIO.write_command(q_target, dq_target, tau_ff, kp, kd)` 后，才能把 `TrackingPolicy` 接到真实电机；不能直接把 MuJoCo 的 reset/start/freeze 操作映射成真机命令。适配所需的 SDK 关节顺序、正负方向、零点、单位、IMU 安装变换和底层控制频率应以实际硬件接口为准，当前包没有提供这些硬件数据。
+
+策略顺序和训练参数见 `artifacts/policy/irmv_wbc.sdk_manifest.json`。输入为 float32 一维 `proprio[810]`、`root_quat_hist[80]`、`ref_joint_pos[300]`、`ref_root[84]`，输出 `action[25]`。策略 50 Hz；目标角 `q0 + scale * action`，图内已含参考分支。缓冲当前参考延迟 260 ms，断流保持最后参考；真机适配需要实现起始姿态过渡、急停、限位和断流处置。
+
+## 来源与验证范围
+
+固定 run 为 `raw_v2_g1hands_mounted_ankle_kd1_s0_20261202`，ONNX SHA256 为 `7da95a541e53e5b3c9e6bcf8efceabeb388d827c12d8495619b64eec2cb2b7a2`。25 主动关节、颈部固定、固定 G1 橡胶手、踝 pitch/roll Kd=1。
+
+数值、短时物理闭环、TCP ZMQ、合成 IK 和网页检查见 `reports/validation.json`；这些结果未覆盖真实 Pico 和机器人。训练评估结果保存在控制器仓库的 `deploy/irmv_humanoid_v3/`。
+
+独立安装验证见 `reports/irmv_humanoid_v3_standalone_validation.json`：使用独立 Python 环境和安装后的 Release 归档，旁边没有 PartyMimic 训练目录。固定提交的上游依赖源码复用了本地缓存。
+
+默认回放来自 LAFAN1 经 G1 和 IRMV 重定向，来源为 https://huggingface.co/datasets/lvhaidong/LAFAN1_Retargeting_Dataset ，适用 CC BY-NC-ND 4.0 来源条款，不随本仓库代码获得新许可证。机器人和 G1 组件保留各自 provenance；本私有研究快照不重新声明其网格或权重许可证。

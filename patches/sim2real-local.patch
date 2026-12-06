@@ -1,0 +1,87 @@
+diff --git a/sim2real/config/robots/__init__.py b/sim2real/config/robots/__init__.py
+index 0d6a33a..6e01fe0 100644
+--- a/sim2real/config/robots/__init__.py
++++ b/sim2real/config/robots/__init__.py
+@@ -1,18 +1,19 @@
+ from sim2real.config.robots.base import RobotCfg
+ from sim2real.config.robots.g1 import G1_CFG
+-from sim2real.config.robots.h2 import H2_CFG
+ from typing import Dict
+ 
+ 
+ _ROBOT_CFGS: Dict[str, RobotCfg] = {
+     G1_CFG.name: G1_CFG,
+-    H2_CFG.name: H2_CFG,
+-    "unitree_h2": H2_CFG,
+ }
+ 
+ 
+ def get_robot_cfg(name: str) -> RobotCfg:
+     key = str(name).strip().lower()
++    # Local IRMV simulation must not download unrelated H2 assets at import time.
++    if key in {"h2", "unitree_h2"}:
++        from sim2real.config.robots.h2 import H2_CFG
++        return H2_CFG
+     try:
+         return _ROBOT_CFGS[key]
+     except KeyError as exc:
+@@ -20,4 +21,11 @@ def get_robot_cfg(name: str) -> RobotCfg:
+         raise ValueError(f"Unknown robot '{name}'. Available robots: {available}") from exc
+ 
+ 
++def __getattr__(name):
++    if name == "H2_CFG":
++        from sim2real.config.robots.h2 import H2_CFG
++        return H2_CFG
++    raise AttributeError(name)
++
++
+ __all__ = ["RobotCfg", "G1_CFG", "H2_CFG", "get_robot_cfg"]
+diff --git a/sim2real/rl_policy/utils/motion.py b/sim2real/rl_policy/utils/motion.py
+index d4a63a2..5bc52c0 100644
+--- a/sim2real/rl_policy/utils/motion.py
++++ b/sim2real/rl_policy/utils/motion.py
+@@ -6,14 +6,11 @@ import json
+ import os
+ import shutil
+ from pathlib import Path
+-from typing import Any, List
++from typing import Any, List, TYPE_CHECKING
+ 
+ import numpy as np
+-import torch
+-
+-from any4hdmi import BaseDataset as Any4HDMIBaseDataset, load_any4hdmi_dataset
+-from any4hdmi.dataset.loading import resolve_input_paths
+-from any4hdmi.utils.mjcf import resolve_mjcf_path
++if TYPE_CHECKING:
++    from any4hdmi import BaseDataset as Any4HDMIBaseDataset
+ from sim2real.config.robots.base import RobotCfg
+ from sim2real.utils.strings import resolve_matching_names
+ 
+@@ -74,7 +71,7 @@ def _quat_slerp_batch(
+ 
+ 
+ def _to_numpy(value: Any) -> np.ndarray:
+-    if isinstance(value, torch.Tensor):
++    if hasattr(value, "detach") and hasattr(value, "cpu"):
+         return value.detach().cpu().numpy()
+     return np.asarray(value)
+ 
+@@ -155,6 +152,8 @@ def _any4hdmi_manifest_override_view(
+     base_dir: Path,
+     mjcf_path: str | Path,
+ ) -> str:
++    from any4hdmi.dataset.loading import resolve_input_paths
++    from any4hdmi.utils.mjcf import resolve_mjcf_path
+     input_paths = resolve_input_paths(base_dir, root_path)
+     if len(input_paths) != 1:
+         raise ValueError("MJCF manifest override supports exactly one any4hdmi input path")
+@@ -332,6 +331,7 @@ class MotionDataset:
+         mjcf_path: str | Path | None = None,
+     ) -> "MotionDataset":
+         import sim2real
++        from any4hdmi import load_any4hdmi_dataset
+ 
+         base_dir = Path(sim2real.__file__).parent.parent
+         if mjcf_path is not None:

@@ -1,0 +1,19 @@
+{
+  "run_id": "raw_v2_g1hands_mounted_ankle_kd1_s0_20261202",
+  "training_run": "../PartyMimic/logs/irmv_general_wbc/raw_v2_g1hands_mounted_ankle_kd1_s0_20261202",
+  "motion_dir": "artifacts/motions",
+  "training_motion_dir": "../PartyMimic/data/r2r_output/lafan_raw_v2",
+  "default_motion": "walk1_subject1.npz",
+  "policy_sha256": "7da95a541e53e5b3c9e6bcf8efceabeb388d827c12d8495619b64eec2cb2b7a2",
+  "sim2real_commit": "bb9ceee1d8d02e1c661caec966de8b2b582e0a7d",
+  "gmr_commit": "235b0558db3473c18ba818565701a551542831d8",
+  "policy_dt_s": 0.02,
+  "physics_dt_s": 0.005,
+  "motion_tolerance_s": 0.04,
+  "motion_connect": "tcp://127.0.0.1:28701",
+  "pico_controller_connect": "tcp://127.0.0.1:5592",
+  "github_repository": "BillyLiu312/irmv_humanoid_v3_pico_bridge",
+  "artifact_release": "irmv_humanoid_v3_deploy_v1",
+  "artifact_archive": "irmv_humanoid_v3_deploy.tar.gz",
+  "artifact_bundle_sha256": "b33eeedc4cf49a613b018448bf976c6b37093c5995ba96a0f4b840b81625f4ef"
+}

@@ -1,0 +1,65 @@
+{
+  "status": "PASS",
+  "run_id": "raw_v2_g1hands_mounted_ankle_kd1_s0_20261202",
+  "policy_sha256": "7da95a541e53e5b3c9e6bcf8efceabeb388d827c12d8495619b64eec2cb2b7a2",
+  "contract_tests": "reports/tests.xml",
+  "direct_replay": "reports/validate_direct.json",
+  "buffer_replay": "reports/validate_buffer.json",
+  "streams": {
+    "replay": {
+      "status": "PASS",
+      "mode": "zmq_mujoco",
+      "policy_steps": 636,
+      "failure": null,
+      "final_control_mode": "policy",
+      "max_source_age_s": 0.0,
+      "wall_seconds": 13.009336174000055,
+      "motion_step_0_delay_s": 0.24,
+      "current_f_delay_s": 0.26,
+      "hardware_sdk_used": false
+    },
+    "synthetic": {
+      "status": "PASS",
+      "mode": "zmq_mujoco",
+      "policy_steps": 635,
+      "failure": null,
+      "final_control_mode": "policy",
+      "max_source_age_s": 0.014843241,
+      "wall_seconds": 13.008918967097998,
+      "motion_step_0_delay_s": 0.24,
+      "current_f_delay_s": 0.26,
+      "hardware_sdk_used": false
+    }
+  },
+  "viewer_http_status": 200,
+  "scope": "CPU MuJoCo without external support; replay and synthetic body FK inputs; real TCP ZMQ",
+  "live_pico_validated": false,
+  "real_robot_sdk_used": false,
+  "viewer_http_checked": true,
+  "video_artifact": "reports/walk_preview.mp4",
+  "remaining": [
+    "Pico receiver SDK/service installation on operator machine",
+    "Human still-pose calibration",
+    "Live human tracking and contact feasibility evaluation"
+  ],
+  "static_checks": {
+    "ruff": "PASS",
+    "python_compile": "PASS",
+    "shell_syntax": "PASS"
+  },
+  "demo_launcher": {
+    "status": "PASS",
+    "log": "reports/demo_launcher.log",
+    "browser_server_started": true,
+    "clean_shutdown": true
+  },
+  "preview_checks": {
+    "decoded_frames": 150,
+    "frame_shape": [
+      384,
+      640,
+      3
+    ],
+    "visual_frame_inspected": true
+  }
+}

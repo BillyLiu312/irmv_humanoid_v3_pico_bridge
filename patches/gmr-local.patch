@@ -1,0 +1,39 @@
+diff --git a/general_motion_retargeting/__init__.py b/general_motion_retargeting/__init__.py
+index 2df2aac..6b7d363 100644
+--- a/general_motion_retargeting/__init__.py
++++ b/general_motion_retargeting/__init__.py
+@@ -1,15 +1,22 @@
+-from rich import print
++"""GMR core; optional viewer, torch and XR dependencies load on demand (local patch)."""
++from importlib import import_module
+ from .params import IK_CONFIG_ROOT, ASSET_ROOT, ROBOT_XML_DICT, IK_CONFIG_DICT, ROBOT_BASE_DICT, VIEWER_CAM_DISTANCE_DICT
+ from .motion_retarget import GeneralMotionRetargeting
+-from .robot_motion_viewer import RobotMotionViewer, draw_frame
+-from .data_loader import load_robot_motion
+-from .kinematics_model import KinematicsModel
++_OPTIONAL = {
++    "RobotMotionViewer": ("robot_motion_viewer", "RobotMotionViewer"),
++    "draw_frame": ("robot_motion_viewer", "draw_frame"),
++    "load_robot_motion": ("data_loader", "load_robot_motion"),
++    "KinematicsModel": ("kinematics_model", "KinematicsModel"),
++    "human_head_to_robot_neck": ("neck_retarget", "human_head_to_robot_neck"),
++    "XRobotStreamer": ("xrobot_utils", "XRobotStreamer"),
++    "XRobotRecorder": ("xrobot_utils", "XRobotRecorder"),
++}
+ 
+-from .neck_retarget import human_head_to_robot_neck
+ 
+-try:
+-    from .xrobot_utils import XRobotStreamer, XRobotRecorder
+-except ImportError:
+-    print("XRobotStreamer is not installed. Please install xrobotoolkit_sdk to use this feature.")
+-    XRobotStreamer = None
+-    XRobotRecorder = None
+\ No newline at end of file
++def __getattr__(name):
++    if name not in _OPTIONAL:
++        raise AttributeError(name)
++    module, attr = _OPTIONAL[name]
++    value = getattr(import_module(f".{module}", __name__), attr)
++    globals()[name] = value
++    return value
