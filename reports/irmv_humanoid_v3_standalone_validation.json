@@ -127,5 +127,13 @@
     "wall_seconds": 2.202269248664379,
     "scope": "Single recorded reference, CPU MuJoCo, no live Pico or hardware validation"
   },
-  "verified_bundle_files": 87
+  "verified_bundle_files": 87,
+  "github_release_verification": {
+    "status": "PASS",
+    "url": "https://github.com/BillyLiu312/irmv_humanoid_v3_pico_bridge/releases/tag/irmv_humanoid_v3_deploy_v1",
+    "archive": "irmv_humanoid_v3_deploy.tar.gz",
+    "size_bytes": 85411261,
+    "github_digest": "sha256:b33eeedc4cf49a613b018448bf976c6b37093c5995ba96a0f4b840b81625f4ef",
+    "matches_local_archive": true
+  }
 }
