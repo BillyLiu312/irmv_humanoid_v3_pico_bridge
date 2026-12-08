@@ -9,7 +9,7 @@ See [the Chinese runbook](README.zh-CN.md) for the full setup, controls, timing 
 
 This directory reuses pinned EGalahad/sim2real motion buffering and `supermimic` observations, GMR IK, and the existing IRMV 25-joint ONNX. A CPU MuJoCo `RobotIO` replaces hardware. Policy: 50 Hz; physics: 200 Hz. Frozen assets and policy are installed from the Release bundle or copied from the original training checkout; the original training run is never edited.
 
-Current version: `v1_2_rubber_hands_s0_20261208`, using IRMV v1.2 connectors plus matching G1 rubber palms, inward-facing palms, fixed neck and 25 active joints. The new ONNX and robot hashes are pinned together. [Release and validation videos](https://github.com/BillyLiu312/irmv_humanoid_v3_pico_bridge/releases/tag/irmv_humanoid_v1_2_20261208). Recorded direct, buffered, TCP replay and synthetic-IK/TCP paths passed; 11 contract tests and standalone bundle installation passed. Live Pico/hardware capture remains unvalidated.
+Current version: `v1_2_rubber_hands_s0_20261208`, using IRMV v1.2 connectors plus matching G1 rubber palms, inward-facing palms, fixed neck and 25 active joints. The new ONNX and robot hashes are pinned together. [Release deployment bundle](https://github.com/BillyLiu312/irmv_humanoid_v3_pico_bridge/releases/tag/irmv_humanoid_v1_2_20261208). Recorded direct, buffered, TCP replay and synthetic-IK/TCP paths passed; 11 contract tests and standalone bundle installation passed. Live Pico/hardware capture remains unvalidated.
 
 ```bash
 bash scripts/setup.sh

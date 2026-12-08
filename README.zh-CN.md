@@ -155,6 +155,6 @@ uv run --frozen irmv-teleop replay --seconds 6 --video --output reports/walk_pre
 
 当前 Release 使用训练冻结本体和新 ONNX：前臂关节名为 `forearm_pitch`，腰部 ±20°、双侧前臂 yaw ±135.7°、pitch ±65.7°。每侧保留 IRMV 连接件 0.075654 kg，只加对应 G1 橡胶手 0.170 kg；零位掌心相对，无额外旋转。
 
-`uv run --frozen python scripts/validate.py --video` 检查 ONNX golden sample、模型哈希、缓冲和历史、PD、合成 IK、TCP 流与网页。完成后运行 `uv run --frozen python scripts/render_bridge_validation.py` 导出四条实际桥接路径的并排视频，位于 `reports/v1_2_visualization/index.html`。发布的验证视频也位于对应 GitHub Release。
+`uv run --frozen python scripts/validate.py --video` 检查 ONNX golden sample、模型哈希、缓冲和历史、PD、合成 IK、TCP 流与网页。完成后运行 `uv run --frozen python scripts/render_bridge_validation.py` 导出四条实际桥接路径的并排视频，位于 `reports/v1_2_visualization/index.html`。验证视频保存在本地，不包含在公开 GitHub Release 中。
 
 新版本同时校验 ONNX 与 URDF/MJCF/参数哈希，防止旧模型和新策略混用。更换本体后需要重新做人体标定。已有 v1 artifact 目录需先移走或备份，再运行新版本 setup；旧 Release 保留。真实 Pico 和真机不在本轮仿真验证范围内。
