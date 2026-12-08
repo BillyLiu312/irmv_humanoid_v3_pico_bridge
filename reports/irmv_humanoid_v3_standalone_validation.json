@@ -1,58 +1,18 @@
 {
   "status": "PASS",
-  "run_id": "raw_v2_g1hands_mounted_ankle_kd1_s0_20261202",
-  "policy_sha256": "7da95a541e53e5b3c9e6bcf8efceabeb388d827c12d8495619b64eec2cb2b7a2",
-  "contract_tests": "reports/tests.xml",
-  "direct_replay": "reports/validate_direct.json",
-  "buffer_replay": "reports/validate_buffer.json",
-  "streams": {
-    "replay": {
-      "status": "PASS",
-      "mode": "zmq_mujoco",
-      "policy_steps": 636,
-      "failure": null,
-      "final_control_mode": "policy",
-      "max_source_age_s": 0.0,
-      "wall_seconds": 13.01140998583287,
-      "motion_step_0_delay_s": 0.24,
-      "current_f_delay_s": 0.26,
-      "hardware_sdk_used": false
-    },
-    "synthetic": {
-      "status": "PASS",
-      "mode": "zmq_mujoco",
-      "policy_steps": 635,
-      "failure": null,
-      "final_control_mode": "policy",
-      "max_source_age_s": 0.02130988,
-      "wall_seconds": 13.013140338473022,
-      "motion_step_0_delay_s": 0.24,
-      "current_f_delay_s": 0.26,
-      "hardware_sdk_used": false
-    }
-  },
-  "viewer_http_status": 200,
-  "scope": "CPU MuJoCo without external support; replay and synthetic body FK inputs; real TCP ZMQ",
-  "live_pico_validated": false,
-  "real_robot_sdk_used": false,
-  "viewer_http_checked": true,
-  "video_artifact": null,
-  "remaining": [
-    "Pico receiver SDK/service installation on operator machine",
-    "Human still-pose calibration",
-    "Live human tracking and contact feasibility evaluation",
-    "Implement and validate the IRMV hardware RobotIO backend with the actual SDK"
-  ],
-  "standalone_training_directory_absent": true,
-  "bundle_sha256": "b33eeedc4cf49a613b018448bf976c6b37093c5995ba96a0f4b840b81625f4ef",
-  "dependency_sources": "Pinned upstream checkouts reused from local cache; isolated uv environment",
+  "run_id": "v1_2_rubber_hands_s0_20261208",
+  "independent_python_environment": true,
+  "neighbor_training_checkout_present": false,
+  "dependency_sources": "Pinned local cache reused; installed into separate locked environment",
+  "bundle_archive": "irmv_humanoid_v1_2_deploy.tar.gz",
+  "bundle_sha256": "4e6de48b6681bf5d4896cd8ae2e3f27c4929457a4331dd6477a3e75b63b6a8b3",
   "preparation": {
     "status": "PASS",
-    "source_run": "raw_v2_g1hands_mounted_ankle_kd1_s0_20261202",
+    "source_run": "v1_2_rubber_hands_s0_20261208",
     "asset_source": "github_release",
-    "policy_sha256": "7da95a541e53e5b3c9e6bcf8efceabeb388d827c12d8495619b64eec2cb2b7a2",
-    "frozen_robot_xml_sha256": "5b5d34257d79ddd6094ad478679aa0cfa9ce13f34d40de67b47502c9cb56ac1b",
-    "scene_sha256": "3ba41470cfff319e27bc7dfbe07662d066c911632ba01910891376fd28e34bff",
+    "policy_sha256": "14102cc1185b765fe3df2c7a9a75c9dc5f7b3a6ca1917c402e471c57e5b4ca42",
+    "frozen_robot_xml_sha256": "778da34a1881fe35a28d9697668e4d16c8d8956c8562a1081840c38647e190f1",
+    "scene_sha256": "6c5348ce684cf86dd25a62c24b8ef388311f4bdea53286642be5f81c53d47df9",
     "nq": 32,
     "nv": 31,
     "nu": 25,
@@ -63,13 +23,13 @@
       "left_shoulder_yaw",
       "left_elbow",
       "left_forearm_yaw",
-      "left_forearm_roll",
+      "left_forearm_pitch",
       "right_shoulder_pitch",
       "right_shoulder_roll",
       "right_shoulder_yaw",
       "right_elbow",
       "right_forearm_yaw",
-      "right_forearm_roll",
+      "right_forearm_pitch",
       "left_hip_pitch",
       "left_hip_roll",
       "left_hip_yaw",
@@ -85,16 +45,16 @@
     ],
     "scope": "Copies frozen inputs; scene adds floor, lighting and nominal simulation options"
   },
-  "contract_test_summary": {
-    "tests": 6,
+  "contract_tests": {
+    "tests": 11,
     "failures": 0,
     "errors": 0,
     "skipped": 0
   },
-  "direct_replay_result": {
+  "direct_replay": {
     "status": "PASS",
     "mode": "direct_replay",
-    "motion": "/tmp/irmv_humanoid_v3_standalone_sr0rxtgq/bridge/artifacts/motions/walk1_subject1.npz",
+    "motion": "/inspire/hdd/global_user/liumengfan-253108110079/lmf-workspace/irmv-humanoid-mimic/incoming/irmv_v1_2_20261208/standalone_validation/bridge/artifacts/motions/walk1_subject1.npz",
     "start_s": 0,
     "requested_seconds": 10.0,
     "completed_steps": 500,
@@ -103,16 +63,16 @@
     "physics_dt_s": 0.005,
     "policy_dt_s": 0.02,
     "no_external_support": true,
-    "mean_inference_and_observation_ms": 1.768585216253996,
-    "max_height_error_m": 0.06467439998244906,
-    "max_tilt_error": 0.00392843465020265,
-    "wall_seconds": 1.5829298505559564,
+    "mean_inference_and_observation_ms": 1.5576959168538451,
+    "max_height_error_m": 0.06546839953691341,
+    "max_tilt_error": 0.0038364667548416165,
+    "wall_seconds": 1.4397547720000148,
     "scope": "Single recorded reference, CPU MuJoCo, no live Pico or hardware validation"
   },
-  "buffer_replay_result": {
+  "buffer_replay": {
     "status": "PASS",
     "mode": "buffer_replay",
-    "motion": "/tmp/irmv_humanoid_v3_standalone_sr0rxtgq/bridge/artifacts/motions/walk1_subject1.npz",
+    "motion": "/inspire/hdd/global_user/liumengfan-253108110079/lmf-workspace/irmv-humanoid-mimic/incoming/irmv_v1_2_20261208/standalone_validation/bridge/artifacts/motions/walk1_subject1.npz",
     "start_s": 0,
     "requested_seconds": 10.0,
     "completed_steps": 500,
@@ -121,19 +81,11 @@
     "physics_dt_s": 0.005,
     "policy_dt_s": 0.02,
     "no_external_support": true,
-    "mean_inference_and_observation_ms": 1.7480445504188538,
-    "max_height_error_m": 0.06467437362275397,
-    "max_tilt_error": 0.003928409205201877,
-    "wall_seconds": 2.202269248664379,
+    "mean_inference_and_observation_ms": 1.5933535108342767,
+    "max_height_error_m": 0.06546839444889485,
+    "max_tilt_error": 0.003954128658075096,
+    "wall_seconds": 2.0538997258991003,
     "scope": "Single recorded reference, CPU MuJoCo, no live Pico or hardware validation"
   },
-  "verified_bundle_files": 87,
-  "github_release_verification": {
-    "status": "PASS",
-    "url": "https://github.com/BillyLiu312/irmv_humanoid_v3_pico_bridge/releases/tag/irmv_humanoid_v3_deploy_v1",
-    "archive": "irmv_humanoid_v3_deploy.tar.gz",
-    "size_bytes": 85411261,
-    "github_digest": "sha256:b33eeedc4cf49a613b018448bf976c6b37093c5995ba96a0f4b840b81625f4ef",
-    "matches_local_archive": true
-  }
+  "scope": "Standalone local archive installation, no neighboring PartyMimic; no live Pico or hardware validation"
 }

@@ -80,7 +80,7 @@ def replay(
         output.parent.mkdir(parents=True, exist_ok=True)
         renderer = mujoco.Renderer(robot.model, height=384, width=640)
         writer = imageio.get_writer(output.with_suffix(".mp4"), fps=25, codec="libx264")
-    records, inference_ms, errors = [], [], []
+    records, inference_ms, errors, references = [], [], [], []
     failure = None
     wall_start = time.perf_counter()
     try:
@@ -92,6 +92,7 @@ def replay(
             inference_ms.append((time.perf_counter() - t) * 1000)
             io.step()
             next_ref = clip.window(f + 1)
+            references.append(np.r_[next_ref.body_pos_w[0, 0, 0], next_ref.body_quat_w[0, 0, 0], next_ref.joint_pos[0, 0]])
             ze, te = error_metrics(io, next_ref)
             errors.append([ze, te])
             records.append((io.data.qpos.copy(), action.copy(), target.copy()))
@@ -136,6 +137,7 @@ def replay(
         action=np.asarray([r[1] for r in records]),
         q_target=np.asarray([r[2] for r in records]),
         errors=np.asarray(errors),
+        reference_qpos=np.asarray(references),
     )
     result = {
         "status": "PASS" if failure is None else "FAIL",
@@ -209,6 +211,7 @@ def stream_simulation(
     start = time.perf_counter()
     deadline = start
     steps = 0
+    records, references, actions = [], [], []
     failure = None
     first_stamp = None
     max_age = 0.0
@@ -258,8 +261,11 @@ def stream_simulation(
             age = max(0, (time.time_ns() - stamp) / 1e9)
             max_age = max(max_age, age)
             if mode == "policy":
-                policy.step(ref)
+                action, _ = policy.step(ref)
                 io.step()
+                records.append(io.data.qpos.copy())
+                references.append(np.r_[ref.body_pos_w[0, 0, 0], ref.body_quat_w[0, 0, 0], ref.joint_pos[0, 0]])
+                actions.append(action.copy())
                 steps += 1
                 ze, te = error_metrics(io, ref)
                 if ze > 0.25 or te > 0.8:
@@ -294,5 +300,9 @@ def stream_simulation(
         "current_f_delay_s": stream.delay_s + 0.02,
         "hardware_sdk_used": False,
     }
-    write_json(Path(output or ROOT / "reports/stream.json"), result)
+    output = Path(output or ROOT / "reports/stream.json")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(output.with_suffix(".npz"), qpos=np.asarray(records),
+        reference_qpos=np.asarray(references), action=np.asarray(actions), policy_dt_s=.02)
+    write_json(output, result)
     return result

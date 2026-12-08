@@ -1,16 +1,16 @@
 # irmv_humanoid_v3 独立部署
 
-两个私有仓库分别保存训练控制器和在线桥接。目标运行机器只需本桥接仓库及配套 Release；PartyMimic 仓库用于维护训练、重定向、导出和机器人资产来源。
+两个仓库分别保存训练控制器和在线桥接。目标运行机器只需本桥接仓库及配套 Release；PartyMimic 仓库用于维护训练、重定向、导出和机器人资产来源。
 
 | 内容 | 位置 |
 | --- | --- |
 | 训练与控制器源码 | https://github.com/BillyLiu312/irmv_humanoid_v3_partymimic |
 | Pico、IK、缓冲、ONNX 推理、MuJoCo 后端 | https://github.com/BillyLiu312/irmv_humanoid_v3_pico_bridge |
-| 冻结运行资源 | 本仓库 Release `irmv_humanoid_v3_deploy_v1` |
+| 冻结运行资源 | 本仓库 Release `irmv_humanoid_v1_2_20261208` |
 
 ## 新机器安装
 
-需要 Linux、Git、Python 3.10 至 3.12、uv。私有仓库和 Release 需要有权限的 GitHub 登录。
+需要 Linux、Git、Python 3.10 至 3.12、uv。仓库及 Release 可从 GitHub 获取；使用 gh 下载时按本机配置登录。
 
 ```bash
 gh auth login
@@ -24,10 +24,10 @@ bash scripts/demo.sh replay
 
 `setup.sh` 固定上游 sim2real/GMR 提交并应用补丁，安装锁定 Python 依赖，缺少原训练目录时自动下载部署包。解包前校验 `configs/project.json` 中的 SHA256，随后核对包内逐文件哈希。`artifacts/` 不进入 Git，默认回放从 `artifacts/motions/` 读取。
 
-也可先通过浏览器下载私有 Release 的 `irmv_humanoid_v3_deploy.tar.gz`，离线复制到目标机器后安装：
+也可先通过浏览器下载对应版本 Release 的 `irmv_humanoid_v1_2_deploy.tar.gz`，离线复制到目标机器后安装：
 
 ```bash
-python3 scripts/irmv_humanoid_v3_artifacts.py install /path/to/irmv_humanoid_v3_deploy.tar.gz
+python3 scripts/irmv_humanoid_v3_artifacts.py install /path/to/irmv_humanoid_v1_2_deploy.tar.gz
 bash scripts/setup.sh
 ```
 
@@ -43,10 +43,10 @@ Pico PC Service、Python binding、全身标定和跨机器连接见 [主运行�
 
 ## 来源与验证范围
 
-固定 run 为 `raw_v2_g1hands_mounted_ankle_kd1_s0_20261202`，ONNX SHA256 为 `7da95a541e53e5b3c9e6bcf8efceabeb388d827c12d8495619b64eec2cb2b7a2`。25 主动关节、颈部固定、固定 G1 橡胶手、踝 pitch/roll Kd=1。
+固定 run 为 `v1_2_rubber_hands_s0_20261208`，ONNX SHA256 为 `14102cc1185b765fe3df2c7a9a75c9dc5f7b3a6ca1917c402e471c57e5b4ca42`。25 主动关节、颈部固定、原 IRMV 连接件与对应 G1 橡胶手、踝 pitch/roll Kd=1。
 
-数值、短时物理闭环、TCP ZMQ、合成 IK 和网页检查见 `reports/validation.json`；这些结果未覆盖真实 Pico 和机器人。训练评估结果保存在控制器仓库的 `deploy/irmv_humanoid_v3/`。
+数值、短时物理闭环、TCP ZMQ、合成 IK 和网页检查见 `reports/validation.json`；这些结果未覆盖真实 Pico 和机器人。训练评估结果保存在控制器仓库的 `deploy/irmv_humanoid_v1_2/`。
 
 独立安装验证见 `reports/irmv_humanoid_v3_standalone_validation.json`：使用独立 Python 环境和安装后的 Release 归档，旁边没有 PartyMimic 训练目录。固定提交的上游依赖源码复用了本地缓存。
 
-默认回放来自 LAFAN1 经 G1 和 IRMV 重定向，来源为 https://huggingface.co/datasets/lvhaidong/LAFAN1_Retargeting_Dataset ，适用 CC BY-NC-ND 4.0 来源条款，不随本仓库代码获得新许可证。机器人和 G1 组件保留各自 provenance；本私有研究快照不重新声明其网格或权重许可证。
+默认回放来自 LAFAN1 经 G1 和 IRMV 重定向，来源为 https://huggingface.co/datasets/lvhaidong/LAFAN1_Retargeting_Dataset ，适用 CC BY-NC-ND 4.0 来源条款，不随本仓库代码获得新许可证。机器人和 G1 组件保留各自 provenance；本研究快照不重新声明其网格或权重许可证。

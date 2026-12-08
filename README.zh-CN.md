@@ -6,7 +6,9 @@ GitHub 包：[`irmv_humanoid_v3_pico_bridge`](https://github.com/BillyLiu312/irm
 
 本目录用于在没有真实机器人的情况下验证遥操数据链路。已接入现有 25 关节 PartyMimic ONNX，以 CPU MuJoCo 代替下层 SDK；策略运行 50 Hz，物理仿真 200 Hz。浏览器可查看正在运行的物理机器人。
 
-训练来源固定为 `raw_v2_g1hands_mounted_ankle_kd1_s0_20261202`，包括 G1 固定橡胶手、修正安装面、四个踝 Kd=1。`artifacts/` 是本目录内的冻结资产、策略和默认回放片段，可由 GitHub Release 安装；原工作区也可从相邻 PartyMimic 目录复制，`prepare` 不改原训练目录。
+人体标定文件绑定生成时的冻结机器人参数哈希。更换关节轴、限位或手部安装后，需对新本体重新标定；旧版或缺少本体标识的标定文件会被拒绝。合成输入会自动生成当前模型的测试标定。
+
+训练来源固定为 `v1_2_rubber_hands_s0_20261208`，包括 IRMV v1.2 连接件与对应 G1 橡胶手、掌心相对、四个踝 Kd=1。`artifacts/` 是本目录内的冻结资产、策略和默认回放片段，可由 GitHub Release 安装；原工作区也可从相邻 PartyMimic 目录复制，`prepare` 不改原训练目录。
 
 ```mermaid
 flowchart LR
@@ -147,3 +149,12 @@ uv run --frozen irmv-teleop replay --seconds 6 --video --output reports/walk_pre
 | `reports/` | 自动验证、日志、轨迹和预览 |
 
 上游小补丁仅将无关模型/离线数据/torch 依赖改为按需导入，以便纯 CPU 在线仿真不下载 H2 模型或安装训练框架。在线缓冲的本地子类额外严格校验 IRMV 名称/数值，并保留一个插值边界样本。完整 Python 依赖固定在 `uv.lock`，与 PartyMimic 的训练 `.venv` 独立。
+
+
+## 2026-12-08 v1.2 验证与可视化
+
+当前 Release 使用训练冻结本体和新 ONNX：前臂关节名为 `forearm_pitch`，腰部 ±20°、双侧前臂 yaw ±135.7°、pitch ±65.7°。每侧保留 IRMV 连接件 0.075654 kg，只加对应 G1 橡胶手 0.170 kg；零位掌心相对，无额外旋转。
+
+`uv run --frozen python scripts/validate.py --video` 检查 ONNX golden sample、模型哈希、缓冲和历史、PD、合成 IK、TCP 流与网页。完成后运行 `uv run --frozen python scripts/render_bridge_validation.py` 导出四条实际桥接路径的并排视频，位于 `reports/v1_2_visualization/index.html`。发布的验证视频也位于对应 GitHub Release。
+
+新版本同时校验 ONNX 与 URDF/MJCF/参数哈希，防止旧模型和新策略混用。更换本体后需要重新做人体标定。已有 v1 artifact 目录需先移走或备份，再运行新版本 setup；旧 Release 保留。真实 Pico 和真机不在本轮仿真验证范围内。

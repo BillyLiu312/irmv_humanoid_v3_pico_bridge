@@ -162,6 +162,7 @@ def make_calibration(
         "ik_match_table2": table2,
         "irmv_calibration": {
             "synthetic": synthetic,
+            "robot_model_sha256": robot.calibration_fingerprint,
             "actual_human_height_m": actual_human_height,
             "robot_height_m": robot_height,
             "position_scale": scale,
@@ -184,6 +185,10 @@ class Retargeter:
         self.robot = robot
         self.config = json.loads(calibration_path.read_text())
         self.meta = self.config["irmv_calibration"]
+        if self.meta.get("robot_model_sha256") != robot.calibration_fingerprint:
+            raise ValueError(
+                "Calibration is missing the robot identity or belongs to a different robot revision; recalibrate with the installed model"
+            )
         if self.meta["synthetic"] and not allow_synthetic:
             raise ValueError(
                 "Synthetic calibration cannot be used for live Pico; calibrate first"

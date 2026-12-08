@@ -1,8 +1,9 @@
 import mujoco
+import json
 import numpy as np
 import pytest
 
-from irmv_teleop.paths import POLICY
+from irmv_teleop.paths import POLICY, CONFIG, require_artifacts
 from irmv_teleop.robot import Robot, MuJoCoRobotIO
 from irmv_teleop.motion import MotionClip, MotionStream
 from irmv_teleop.policy import TrackingPolicy
@@ -32,6 +33,13 @@ def test_exported_numerical_sample(robot):
         0
     ]
     np.testing.assert_allclose(output, sample["action"], atol=2e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("key", ["robot_urdf_sha256", "robot_mjcf_sha256", "resolved_parameters_sha256"])
+def test_rejects_robot_assets_mismatched_with_policy(robot, monkeypatch, key):
+    monkeypatch.setitem(CONFIG, key, "0" * 64)
+    with pytest.raises(ValueError, match="policy embodiment"):
+        require_artifacts()
 
 
 def test_upstream_observation_layout_and_action_feedback(robot):
@@ -127,6 +135,20 @@ def test_synthetic_ik_recovers_moving_pose(robot, tmp_path):
     for _ in range(25):
         actual = rt.step(moved)
     np.testing.assert_allclose(actual, desired, atol=1e-4)
+
+
+@pytest.mark.parametrize("identity", [None, "0" * 64])
+def test_calibration_rejects_legacy_or_different_robot(robot, tmp_path, identity):
+    q, height = calibration_pose(robot)
+    path = tmp_path / "calibration.json"
+    cfg = make_calibration(robot, robot_as_human(robot, q), height, path, synthetic=True)
+    if identity is None:
+        cfg["irmv_calibration"].pop("robot_model_sha256")
+    else:
+        cfg["irmv_calibration"]["robot_model_sha256"] = identity
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="different robot revision"):
+        Retargeter(robot, path, allow_synthetic=True)
 
 
 def test_local_pico_adapter_matches_upstream_transform():

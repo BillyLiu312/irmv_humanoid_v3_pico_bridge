@@ -41,3 +41,10 @@ def require_artifacts() -> None:
         )
     if sha256(POLICY) != CONFIG["policy_sha256"]:
         raise ValueError("Policy hash differs from the configured frozen training run")
+    for key, path in (
+        ("robot_urdf_sha256", ROBOT / "urdf/irmv_humanoid_train.urdf"),
+        ("robot_mjcf_sha256", ROBOT / "mjcf/irmv_humanoid_train.xml"),
+        ("resolved_parameters_sha256", ROBOT / "config/resolved_parameters.json"),
+    ):
+        if CONFIG.get(key) and sha256(path) != CONFIG[key]:
+            raise ValueError(f"Robot asset differs from the configured policy embodiment: {path.name}")

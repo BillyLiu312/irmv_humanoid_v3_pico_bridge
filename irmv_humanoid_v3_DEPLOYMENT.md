@@ -1,16 +1,16 @@
 # irmv_humanoid_v3 standalone deployment
 
-The two private repositories preserve training/controller sources and the online bridge separately. A runtime machine needs this bridge and its matching Release bundle. The PartyMimic repository maintains training, retargeting, export and robot asset provenance.
+The two repositories preserve training/controller sources and the online bridge separately. A runtime machine needs this bridge and its matching Release bundle. The PartyMimic repository maintains training, retargeting, export and robot asset provenance.
 
 | Component | Location |
 | --- | --- |
 | Training and controller sources | https://github.com/BillyLiu312/irmv_humanoid_v3_partymimic |
 | Pico, IK, buffering, ONNX inference and MuJoCo backend | https://github.com/BillyLiu312/irmv_humanoid_v3_pico_bridge |
-| Frozen runtime bundle | This repository's `irmv_humanoid_v3_deploy_v1` Release |
+| Frozen runtime bundle | This repository's `irmv_humanoid_v1_2_20261208` Release |
 
 ## Install on a new machine
 
-Requirements: Linux, Git, Python 3.10 through 3.12, uv and GitHub access to the private repositories and Release.
+Requirements: Linux, Git, Python 3.10 through 3.12, uv and GitHub access to the repositories and Release.
 
 ```bash
 gh auth login
@@ -24,10 +24,10 @@ bash scripts/demo.sh replay
 
 Setup checks out pinned sim2real/GMR revisions, applies the recorded patches and installs locked Python dependencies. When the original training run is absent, it downloads the bundle. Installation checks the archive SHA256 pinned in `configs/project.json` and every bundled file. `artifacts/` stays outside Git; the default replay is loaded from `artifacts/motions/`.
 
-Alternatively, download `irmv_humanoid_v3_deploy.tar.gz` from the private Release using a browser and copy it to the target machine:
+Alternatively, download `irmv_humanoid_v1_2_deploy.tar.gz` from the versioned Release using a browser and copy it to the target machine:
 
 ```bash
-python3 scripts/irmv_humanoid_v3_artifacts.py install /path/to/irmv_humanoid_v3_deploy.tar.gz
+python3 scripts/irmv_humanoid_v3_artifacts.py install /path/to/irmv_humanoid_v1_2_deploy.tar.gz
 bash scripts/setup.sh
 ```
 
@@ -43,10 +43,10 @@ The policy joint order and training parameters are in `artifacts/policy/irmv_wbc
 
 ## Provenance and validation scope
 
-Frozen run: `raw_v2_g1hands_mounted_ankle_kd1_s0_20261202`. ONNX SHA256: `7da95a541e53e5b3c9e6bcf8efceabeb388d827c12d8495619b64eec2cb2b7a2`. The embodiment has 25 active joints, a fixed neck, fixed G1 rubber hands and ankle pitch/roll Kd=1.
+Frozen run: `v1_2_rubber_hands_s0_20261208`. ONNX SHA256: `14102cc1185b765fe3df2c7a9a75c9dc5f7b3a6ca1917c402e471c57e5b4ca42`. The embodiment has 25 active joints, a fixed neck, IRMV v1.2 connectors and matching fixed G1 rubber palms and ankle pitch/roll Kd=1.
 
-Numerical, short physics rollout, TCP ZMQ, synthetic IK and viewer checks are recorded in `reports/validation.json`. They do not validate live Pico or hardware. Training evaluation evidence is under `deploy/irmv_humanoid_v3/` in the controller repository.
+Numerical, short physics rollout, TCP ZMQ, synthetic IK and viewer checks are recorded in `reports/validation.json`. They do not validate live Pico or hardware. Training evaluation evidence is under `deploy/irmv_humanoid_v1_2/` in the controller repository.
 
 The standalone installation check is recorded in `reports/irmv_humanoid_v3_standalone_validation.json`: an isolated Python environment, installed Release archive and no sibling PartyMimic training directory. Pinned upstream dependency checkouts were reused from the local cache.
 
-The default replay derives from LAFAN1 through G1 and IRMV retargeting: https://huggingface.co/datasets/lvhaidong/LAFAN1_Retargeting_Dataset , CC BY-NC-ND 4.0 source terms. It receives no new license from this repository. Robot and G1 components retain their provenance; this private research snapshot does not relicense meshes or weights.
+The default replay derives from LAFAN1 through G1 and IRMV retargeting: https://huggingface.co/datasets/lvhaidong/LAFAN1_Retargeting_Dataset , CC BY-NC-ND 4.0 source terms. It receives no new license from this repository. Robot and G1 components retain their provenance; this research snapshot does not relicense meshes or weights.

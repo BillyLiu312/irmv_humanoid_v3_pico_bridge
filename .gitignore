@@ -20,3 +20,5 @@ tests.xml
 reports/*
 !reports/validation.json
 !reports/irmv_humanoid_v3_standalone_validation.json
+!reports/irmv_humanoid_v1_2_visualization_validation.json
+!reports/irmv_humanoid_v1_2_contact_sheet.png
