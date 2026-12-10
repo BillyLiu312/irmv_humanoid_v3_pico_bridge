@@ -1,0 +1,793 @@
+"""SDK external producer: reference + policy -> asynchronous target feed.
+
+The producer is an unarmed source. It reads the runtime's ``RobotState``,
+validates the live runtime/layout/feedback and the PICO reference window, runs
+the frozen policy at the existing host cadence and publishes an
+``ExternalTarget`` whenever both inputs are ready. It never prepares a first
+frame, never waits for an authorization and never writes the execution command
+lane; the SDK application selects a source and enters External on its own.
+
+The transport boundary is duck typed for deterministic tests; production wraps
+the generated ``irmv.protocol.wire`` types through
+:mod:`irmv_teleop.sdk_dds`. The generated binding is imported lazily so legacy
+commands and ``--help`` do not require it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import sys
+import time
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+EXTERNAL_TARGET_PROTOCOL_VERSION = 1
+EXECUTION_PROTOCOL_VERSION = 4
+MAX_JOINTS = 64
+
+TARGET_PERIOD_US = 20_000
+REFERENCE_TIMEOUT_NS = 150_000_000
+FEEDBACK_TIMEOUT_NS = 100_000_000
+STATE_EVIDENCE_PERIOD_NS = 1_000_000_000
+LOOP_PERIOD_S = 0.002
+
+STOP_REASON_NAMES = {
+    0: "STOP_NONE",
+    1: "STOP_REQUESTED",
+    2: "STOP_COMMAND_TIMEOUT",
+    3: "STOP_SOURCE_STATE_TIMEOUT",
+    4: "STOP_SUPERVISOR_TIMEOUT",
+}
+EXECUTION_STATE_NAMES = {
+    0: "BOOT",
+    1: "ZERO_TORQUE",
+    2: "DAMPING",
+    3: "TRACKING",
+    4: "FAULT",
+    5: "BENCH",
+}
+
+
+def _enum_value(value) -> int:
+    """Generated IDL enums are plain ``Enum`` (not ``IntEnum``)."""
+    return int(value if isinstance(value, int) else value.value)
+
+
+def _text_value(value) -> str:
+    """Read a generated ``Text64``/``Text256`` (bytes are a list of chars)."""
+    if isinstance(value, str):
+        return value
+    count = int(value.count)
+    raw = value.bytes
+    return raw[:count] if isinstance(raw, str) else "".join(raw[:count])
+
+
+def _id_bytes(value) -> bytes:
+    raw = value if isinstance(value, (bytes, bytearray)) else bytes(value)
+    if len(raw) != 16:
+        raise ValueError(f"DDS identity is {len(raw)} bytes, expected 16")
+    return bytes(raw)
+
+
+def _id_hex(value) -> str:
+    return _id_bytes(value).hex()
+
+
+def _text64(wire, value: str):
+    data = value.encode("utf-8")
+    if len(data) > 64:
+        raise ValueError("DDS text exceeds 64 bytes")
+    return wire.Text64(len(data), data.decode("utf-8") + "\0" * (64 - len(data)))
+
+
+def _joint_values(values) -> list[float]:
+    values = np.asarray(values, dtype=np.float64)
+    if not np.isfinite(values).all() or values.ndim != 1:
+        raise ValueError("Joint values must be a finite vector")
+    padded = np.zeros(MAX_JOINTS, dtype=np.float64)
+    padded[: len(values)] = values
+    return padded.tolist()
+
+
+@dataclass(frozen=True)
+class JointLayout:
+    """One-to-one SDK/policy joint mapping derived from ordered names."""
+
+    sdk_names: tuple[str, ...]
+    policy_names: tuple[str, ...]
+    layout_id: str
+    policy_to_sdk: np.ndarray
+    sdk_to_policy: np.ndarray
+
+    @classmethod
+    def from_names(cls, sdk_names, policy_names) -> "JointLayout":
+        sdk = tuple(str(name) for name in sdk_names)
+        policy = tuple(str(name) for name in policy_names)
+        if not sdk or not policy:
+            raise ValueError("Joint layout must not be empty")
+        for label, names in (("SDK", sdk), ("policy", policy)):
+            if len(set(names)) != len(names):
+                raise ValueError(f"{label} joint layout contains duplicates")
+        if len(sdk) != len(policy):
+            raise ValueError("SDK and policy joint layouts differ in length")
+        if set(sdk) != set(policy):
+            missing = sorted(set(policy) - set(sdk))
+            unknown = sorted(set(sdk) - set(policy))
+            raise ValueError(
+                f"SDK and policy joint layouts differ; missing={missing} "
+                f"unknown={unknown}"
+            )
+        policy_index = {name: index for index, name in enumerate(policy)}
+        sdk_index = {name: index for index, name in enumerate(sdk)}
+        policy_to_sdk = np.asarray(
+            [sdk_index[name] for name in policy], dtype=np.int64
+        )
+        sdk_to_policy = np.asarray(
+            [policy_index[name] for name in sdk], dtype=np.int64
+        )
+        encoded = json.dumps(
+            list(sdk), separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
+        return cls(
+            sdk_names=sdk,
+            policy_names=policy,
+            layout_id=hashlib.sha256(encoded).hexdigest(),
+            policy_to_sdk=policy_to_sdk,
+            sdk_to_policy=sdk_to_policy,
+        )
+
+    def encode(self, policy_order) -> np.ndarray:
+        values = np.asarray(policy_order)
+        if values.shape[-1] != len(self.policy_names):
+            raise ValueError("Value order does not match the policy layout")
+        out = np.empty_like(values)
+        out[..., self.policy_to_sdk] = values
+        return out
+
+    def decode(self, sdk_order) -> np.ndarray:
+        values = np.asarray(sdk_order)
+        if values.shape[-1] != len(self.sdk_names):
+            raise ValueError("Value order does not match the SDK layout")
+        out = np.empty_like(values)
+        out[..., self.sdk_to_policy] = values
+        return out
+
+
+def _rpy_to_wxyz(rpy) -> np.ndarray:
+    rpy = np.asarray(rpy, dtype=np.float64)
+    if rpy.shape != (3,) or not np.isfinite(rpy).all():
+        raise ValueError("Invalid IMU orientation")
+    quat = Rotation.from_euler("xyz", rpy).as_quat(scalar_first=True)
+    norm = float(np.linalg.norm(quat))
+    if not np.isfinite(norm) or norm < 1e-9:
+        raise ValueError("Invalid IMU quaternion")
+    return quat / norm
+
+
+def _check_feedback(state, layout: JointLayout, *, require_healthy=False):
+    """Validate a RobotState without allocating policy-order arrays."""
+    if int(state.protocol_version) != EXECUTION_PROTOCOL_VERSION:
+        raise ValueError(
+            f"Unsupported RobotState protocol version {state.protocol_version}"
+        )
+    if _text_value(state.layout_id) != layout.layout_id:
+        raise ValueError("RobotState layout_id does not match the joint layout")
+    if require_healthy and not state.healthy:
+        raise ValueError("RobotState is not healthy")
+    feedback = state.feedback
+    count = int(feedback.count)
+    if count != len(layout.sdk_names):
+        raise ValueError(
+            f"Feedback count {count} does not match layout {len(layout.sdk_names)}"
+        )
+    if len(feedback.joints) < count:
+        raise ValueError("Feedback joint array is too short")
+    for index in range(count):
+        joint = feedback.joints[index]
+        if not joint.valid or not joint.connected:
+            raise ValueError(f"Feedback joint {index} is not valid/connected")
+        if not math.isfinite(float(joint.q)) or not math.isfinite(float(joint.dq)):
+            raise ValueError("Feedback contains a non-finite joint value")
+    imu = feedback.imu
+    if not imu.valid:
+        raise ValueError("Feedback IMU is not valid")
+    rpy = imu.orientation_rpy
+    omega = imu.angular_velocity
+    if len(rpy) != 3 or not all(math.isfinite(float(x)) for x in rpy):
+        raise ValueError("Invalid IMU orientation")
+    if len(omega) != 3 or not all(math.isfinite(float(x)) for x in omega):
+        raise ValueError("Feedback IMU angular velocity is invalid")
+
+
+def robot_feedback(state, layout: JointLayout):
+    """Map one SDK ``RobotState`` to policy-order ``qpos``/``qvel``."""
+    _check_feedback(state, layout)
+    feedback = state.feedback
+    count = int(feedback.count)
+    q_sdk = np.asarray([joint.q for joint in feedback.joints[:count]], dtype=np.float64)
+    dq_sdk = np.asarray([joint.dq for joint in feedback.joints[:count]], dtype=np.float64)
+    imu = feedback.imu
+    quat = _rpy_to_wxyz(imu.orientation_rpy)
+    omega = np.asarray(imu.angular_velocity, dtype=np.float64)
+
+    q = layout.decode(q_sdk)
+    dq = layout.decode(dq_sdk)
+    qpos = np.zeros(7 + len(q), dtype=np.float64)
+    qpos[3:7] = quat
+    qpos[7:] = q
+    qvel = np.zeros(6 + len(dq), dtype=np.float64)
+    qvel[3:6] = omega
+    qvel[6:] = dq
+    return qpos, qvel
+
+
+class _FeedbackIO:
+    """RobotIO-shaped read-only view used by ``TrackingPolicy``."""
+
+    def __init__(self):
+        self.qpos = np.zeros(0, dtype=np.float64)
+        self.qvel = np.zeros(0, dtype=np.float64)
+
+    def set(self, qpos, qvel):
+        self.qpos = np.asarray(qpos, dtype=np.float64).copy()
+        self.qvel = np.asarray(qvel, dtype=np.float64).copy()
+
+    def read_state(self):
+        return SimpleNamespace(
+            qpos=self.qpos.copy(),
+            qvel=self.qvel.copy(),
+            qfrc_actuator=np.zeros(25, dtype=np.float64),
+            tick=0,
+        )
+
+    def write_command(self, *args, **kwargs):
+        raise RuntimeError("The SDK producer never writes through RobotIO")
+
+
+class RealClock:
+    def monotonic_ns(self):
+        return time.monotonic_ns()
+
+    def wall_ns(self):
+        return time.time_ns()
+
+    def sleep(self, seconds):
+        time.sleep(seconds)
+
+
+class DdsTransport:
+    """Producer-side DDS adapter over the generated wire types."""
+
+    def __init__(self, domain: int):
+        from .sdk_dds import open_sdk_dds
+
+        self.dds = open_sdk_dds(domain)
+        self.wire = self.dds.types
+
+    def take_states(self):
+        return self.dds.take_states()
+
+    def make_external_target(
+        self,
+        *,
+        runtime_id,
+        producer_id,
+        sequence,
+        source_state_seq,
+        stamp_us,
+        layout_id,
+        q,
+        dq,
+        tau_ff,
+        kp,
+        kd,
+    ):
+        wire = self.wire
+        arrays = [_joint_values(values) for values in (q, dq, tau_ff, kp, kd)]
+        joints = wire.JointVector(len(q), *arrays)
+        return wire.ExternalTarget(
+            EXTERNAL_TARGET_PROTOCOL_VERSION,
+            list(_id_bytes(runtime_id)),
+            list(_id_bytes(producer_id)),
+            int(sequence),
+            int(source_state_seq),
+            int(stamp_us),
+            _text64(wire, layout_id),
+            joints,
+        )
+
+    def write_external_target(self, sample):
+        self.dds.write_external_target(sample)
+
+    def close(self):
+        self.dds.close()
+
+
+class Producer:
+    """One process-lifetime external source.
+
+    Readiness is recomputed on every step from the newest valid RobotState and
+    the PICO reference window. A valid target is published at the host cadence
+    while both are fresh; the SDK application's selection state is never read
+    here and cannot start or stop the stream.
+    """
+
+    def __init__(
+        self,
+        robot,
+        layout: JointLayout,
+        transport,
+        reference,
+        *,
+        clock=None,
+        process_id=None,
+        policy_factory=None,
+        logger=None,
+        target_period_us=TARGET_PERIOD_US,
+        reference_timeout_ns=REFERENCE_TIMEOUT_NS,
+        feedback_timeout_ns=FEEDBACK_TIMEOUT_NS,
+    ):
+        self.robot = robot
+        self.layout = layout
+        self.transport = transport
+        self.reference = reference
+        self.clock = clock or RealClock()
+        self.process_id = _id_bytes(process_id or os.urandom(16))
+        if self.process_id == bytes(16):
+            raise ValueError("Producer process identity must be non-zero")
+        self.policy_factory = policy_factory
+        self.logger = logger or self._default_logger
+        self.target_period_us = int(target_period_us)
+        self.target_period_ns = self.target_period_us * 1_000
+        self.reference_timeout_ns = int(reference_timeout_ns)
+        self.feedback_timeout_ns = int(feedback_timeout_ns)
+
+        self.io = _FeedbackIO()
+        self.policy = None
+        self.policy_generation = None
+        self.policy_runtime = None
+
+        self.state = None
+        self.state_seq = -1
+        self.state_mono = 0
+        self.state_runtime = bytes(16)
+        self.state_valid = False
+        self.seen_runtimes = set()
+
+        self.reference_generation = int(reference.reference_generation)
+        self.reference_ready = False
+        self.reference_sample_generation = self.reference_generation
+
+        self.next_sequence = 1
+        self.last_sequence = 0
+        self.next_publish_ns = 0
+        self.next_state_evidence_ns = 0
+        self.streamed = False
+        self._pause_reason = None
+        self.last_pause_reason = None
+        self.interrupted = False
+        self.stats = {
+            "external_targets": 0,
+            "read_failures": 0,
+            "write_failures": 0,
+        }
+        self.closed = False
+
+    @property
+    def latest_state_seq(self):
+        return self.state_seq
+
+    @property
+    def streaming(self) -> bool:
+        return self.streamed and self._pause_reason is None
+
+    # -- logging -------------------------------------------------------------
+
+    @staticmethod
+    def _default_logger(record):
+        print(json.dumps(record, sort_keys=True), file=sys.stderr, flush=True)
+
+    def _emit(self, event, now=None, **fields):
+        record = {
+            "event": event,
+            "producer_process_id": self.process_id.hex(),
+            "monotonic_ns": int(self.clock.monotonic_ns() if now is None else now),
+        }
+        record.update(fields)
+        self.logger(record)
+        return record
+
+    def _mark_paused(self, reason, now_mono, **fields):
+        if reason == self._pause_reason:
+            return
+        self._pause_reason = reason
+        self.last_pause_reason = reason
+        self._emit(
+            "stream_paused",
+            now_mono,
+            reason=reason,
+            last_sequence=self.last_sequence,
+            last_observed_state_seq=self.state_seq,
+            **fields,
+        )
+        if reason in {"reference_timeout", "reference_gap"}:
+            self._emit(
+                "reference_timeout",
+                now_mono,
+                reason=reason,
+                last_sequence=self.last_sequence,
+                last_observed_state_seq=self.state_seq,
+            )
+
+    def _mark_streaming(self, now_mono, sequence):
+        resumed = self.streamed and self._pause_reason is not None
+        if not self.streamed or resumed:
+            self._emit(
+                "streaming",
+                now_mono,
+                resumed=resumed,
+                runtime_id=self.state_runtime.hex(),
+                layout_id=self.layout.layout_id,
+                sequence=sequence,
+            )
+        self.streamed = True
+        self._pause_reason = None
+
+    # -- state ---------------------------------------------------------------
+
+    def _observe_state(self, state, now_mono):
+        runtime_id = _id_bytes(state.runtime_id)
+        seq = int(state.state_seq)
+        if _text_value(state.layout_id) != self.layout.layout_id:
+            return
+        if self.state is not None:
+            if runtime_id == self.state_runtime:
+                if seq <= self.state_seq:
+                    return
+            elif runtime_id in self.seen_runtimes:
+                # A runtime instance is never revisited: a delayed frame from a
+                # retired process cannot switch the producer back.
+                return
+            else:
+                self.state_seq = -1
+
+        try:
+            _check_feedback(state, self.layout, require_healthy=True)
+            valid, invalid = True, None
+        except ValueError as exc:
+            valid, invalid = False, str(exc)
+
+        self.seen_runtimes.add(runtime_id)
+        self.state = state
+        self.state_runtime = runtime_id
+        self.state_seq = seq
+        self.state_valid = valid
+        # Only a valid feedback snapshot advances the freshness clock.
+        self.state_mono = now_mono if valid else 0
+
+        if (
+            self.next_state_evidence_ns == 0
+            or now_mono >= self.next_state_evidence_ns
+        ):
+            self.next_state_evidence_ns = now_mono + STATE_EVIDENCE_PERIOD_NS
+            execution_state = _enum_value(
+                getattr(state, "execution_state", 0)
+            )
+            stop_reason = _enum_value(getattr(state, "stop_reason", 0))
+            self._emit(
+                "state_fresh" if valid else "state_invalid",
+                now_mono,
+                state_seq=seq,
+                runtime_id=runtime_id.hex(),
+                session_id=_id_hex(getattr(state, "session_id", bytes(16))),
+                producer_id=_id_hex(getattr(state, "producer_id", bytes(16))),
+                epoch=int(getattr(state, "epoch", 0)),
+                execution_state=execution_state,
+                execution_state_name=EXECUTION_STATE_NAMES.get(
+                    execution_state, "UNKNOWN"
+                ),
+                stop_reason=stop_reason,
+                stop_reason_name=STOP_REASON_NAMES.get(stop_reason, "UNKNOWN"),
+                healthy=bool(getattr(state, "healthy", False)),
+                feedback_valid=valid,
+                feedback_seq=int(getattr(state.feedback, "snapshot_seq", seq)),
+                producer_live=True,
+            )
+
+        if not valid:
+            self._mark_paused("feedback_invalid", now_mono, detail=invalid)
+            return
+        if self.next_publish_ns == 0:
+            self.next_publish_ns = now_mono
+
+    def _drain_states(self, now_mono):
+        try:
+            for state in self.transport.take_states() or ():
+                self._observe_state(state, now_mono)
+        except Exception as exc:
+            self.stats["read_failures"] += 1
+            self.reference_ready = False
+            self._mark_paused("state_read_failed", now_mono, detail=str(exc))
+
+    # -- reference -----------------------------------------------------------
+
+    def _poll_reference(self, now_mono, now_wall):
+        try:
+            generation, fresh = self.reference.reference_ready(
+                now_wall, now_mono
+            )
+        except Exception as exc:
+            self.stats["read_failures"] += 1
+            self.reference_ready = False
+            self._mark_paused("reference_read_failed", now_mono, detail=str(exc))
+            return
+        self.reference_generation = int(generation)
+        self.reference_ready = bool(fresh)
+
+    def _take_reference_sample(self, now_mono):
+        if not self.reference_ready:
+            return None
+        try:
+            generation, sample = self.reference.fresh_sample(
+                self.clock.wall_ns(), now_mono
+            )
+        except Exception as exc:
+            self.stats["read_failures"] += 1
+            self.reference_ready = False
+            self._mark_paused("reference_read_failed", now_mono, detail=str(exc))
+            return None
+        generation = int(generation)
+        self.reference_generation = generation
+        if sample is None:
+            return None
+        self.reference_sample_generation = generation
+        return sample
+
+    def _reference_validation(self, now_mono):
+        try:
+            generation, fresh = self.reference.reference_ready(
+                self.clock.wall_ns(), now_mono
+            )
+        except Exception as exc:
+            self.stats["read_failures"] += 1
+            self._mark_paused(
+                "reference_read_failed", now_mono, detail=str(exc)
+            )
+            return False, self.reference_generation
+        generation = int(generation)
+        self.reference_generation = generation
+        self.reference_ready = bool(fresh)
+        return bool(fresh), generation
+
+    # -- inference -----------------------------------------------------------
+
+    def _infer(self, sample):
+        state = self.state
+        qpos, qvel = robot_feedback(state, self.layout)
+        self.io.set(qpos, qvel)
+        if self.policy is None:
+            if self.policy_factory is None:
+                from .policy import TrackingPolicy
+
+                self.policy = TrackingPolicy(self.robot, self.io, sample)
+            else:
+                self.policy = self.policy_factory(self.io, sample)
+            self.policy.reset(sample)
+            self.policy_generation = self.reference_sample_generation
+            self.policy_runtime = self.state_runtime
+        elif (
+            self.reference_sample_generation != self.policy_generation
+            or self.state_runtime != self.policy_runtime
+        ):
+            self.policy.reset(sample)
+            self.policy_generation = self.reference_sample_generation
+            self.policy_runtime = self.state_runtime
+        _action, target = self.policy.target(sample)
+        target = np.asarray(target, dtype=np.float64)
+        if target.shape != (len(self.layout.policy_names),):
+            raise ValueError("Policy target has the wrong joint count")
+        if not np.isfinite(target).all():
+            raise ValueError("Policy target contains a non-finite value")
+        return target
+
+    # -- publication ---------------------------------------------------------
+
+    def _readiness(self, now_mono):
+        if self.state is None:
+            return False, "no_state"
+        if not self.state_valid:
+            return False, "feedback_invalid"
+        if self.state_mono == 0 or now_mono - self.state_mono > self.feedback_timeout_ns:
+            return False, "feedback_timeout"
+        if self.state_runtime == bytes(16):
+            return False, "runtime_invalid"
+        if not self.reference_ready:
+            return False, "reference_timeout"
+        return True, None
+
+    def _maybe_publish(self, now_mono):
+        ready, reason = self._readiness(now_mono)
+        if not ready:
+            self._mark_paused(reason, now_mono)
+            return
+        if now_mono < self.next_publish_ns:
+            return
+
+        state = self.state
+        source_runtime = self.state_runtime
+        source_seq = int(state.state_seq)
+        source_mono = self.state_mono
+        sample = self._take_reference_sample(now_mono)
+        if sample is None:
+            self._mark_paused("reference_timeout", now_mono)
+            return
+        generation = self.reference_sample_generation
+
+        try:
+            target = self._infer(sample)
+        except Exception as exc:
+            self._emit("inference_failed", now_mono, detail=str(exc))
+            return
+
+        after = self.clock.monotonic_ns()
+        self._drain_states(after)
+        fresh, current_generation = self._reference_validation(after)
+        if not fresh:
+            self._mark_paused("reference_timeout", after)
+            return
+        if current_generation != generation:
+            self._mark_paused("reference_gap", after)
+            return
+        if after - source_mono > self.feedback_timeout_ns:
+            self._mark_paused("feedback_timeout", after)
+            return
+        if self.state is None or not self.state_valid:
+            self._mark_paused("feedback_invalid", after)
+            return
+        if self.state_runtime != source_runtime:
+            self._mark_paused("runtime_replaced", after)
+            return
+
+        q_sdk = self.layout.encode(target)
+        zeros = np.zeros_like(q_sdk)
+        frame = self.transport.make_external_target(
+            runtime_id=source_runtime,
+            producer_id=self.process_id,
+            sequence=self.next_sequence,
+            source_state_seq=source_seq,
+            stamp_us=after // 1_000,
+            layout_id=self.layout.layout_id,
+            q=q_sdk,
+            dq=zeros,
+            tau_ff=zeros,
+            kp=self.layout.encode(self.robot.kp),
+            kd=self.layout.encode(self.robot.kd),
+        )
+        written = False
+        try:
+            # The reference lock is held only across the best-effort send: a
+            # segment retirement before this point must suppress the frame.
+            with self.reference.reference_guard(
+                generation,
+                self.clock.wall_ns(),
+                self.clock.monotonic_ns(),
+            ) as guard_ready:
+                if guard_ready:
+                    self.transport.write_external_target(frame)
+                    written = True
+        except Exception as exc:
+            self.stats["write_failures"] += 1
+            self._emit("write_failed", after, detail=str(exc))
+            return
+        if not written:
+            guard_after = self.clock.monotonic_ns()
+            fresh, current_generation = self._reference_validation(guard_after)
+            if not fresh:
+                self._mark_paused("reference_timeout", guard_after)
+            elif current_generation != generation:
+                self._mark_paused("reference_gap", guard_after)
+            else:
+                self._mark_paused("reference_timeout", guard_after)
+            return
+
+        completed = self.clock.monotonic_ns()
+        self.stats["external_targets"] += 1
+        self.last_sequence = self.next_sequence
+        self.next_sequence += 1
+        scheduled = self.next_publish_ns + self.target_period_ns
+        self.next_publish_ns = (
+            scheduled if scheduled > completed else completed + self.target_period_ns
+        )
+        self._mark_streaming(completed, self.last_sequence)
+        if self.last_sequence == 1 or self.last_sequence % 50 == 0:
+            self._emit(
+                "target",
+                completed,
+                sequence=self.last_sequence,
+                source_state_seq=source_seq,
+                runtime_id=source_runtime.hex(),
+            )
+
+    # -- run loop ------------------------------------------------------------
+
+    def step(self):
+        now_mono = self.clock.monotonic_ns()
+        now_wall = self.clock.wall_ns()
+        self._drain_states(now_mono)
+        self._poll_reference(now_mono, now_wall)
+        self._maybe_publish(now_mono)
+        return now_mono
+
+    def run(self, seconds=0.0):
+        start = self.clock.monotonic_ns()
+        try:
+            while seconds <= 0 or self.clock.monotonic_ns() - start < seconds * 1e9:
+                self.step()
+                self.clock.sleep(LOOP_PERIOD_S)
+        except KeyboardInterrupt:
+            self.interrupted = True
+        finally:
+            self.close()
+        return self.result(start)
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.transport.close()
+        except Exception:
+            pass
+
+    def result(self, start_ns=None):
+        elapsed = 0.0
+        if start_ns is not None:
+            elapsed = (self.clock.monotonic_ns() - start_ns) / 1e9
+        if self.interrupted:
+            status = "INTERRUPTED"
+        elif self.stats["write_failures"] and not self.stats["external_targets"]:
+            status = "FAIL"
+        elif self.stats["external_targets"]:
+            status = "PASS"
+        else:
+            status = "WAITING"
+        return {
+            "status": status,
+            "mode": "sdk_external_producer",
+            "producer_process_id": self.process_id.hex(),
+            "layout_id": self.layout.layout_id,
+            "joint_count": len(self.layout.sdk_names),
+            "target_period_us": self.target_period_us,
+            "external_targets": self.stats["external_targets"],
+            "last_sequence": self.last_sequence,
+            "last_observed_state_seq": self.state_seq,
+            "last_pause_reason": self.last_pause_reason,
+            "read_failures": self.stats["read_failures"],
+            "write_failures": self.stats["write_failures"],
+            "elapsed_s": elapsed,
+            "scope": "external target feed only; no execution or physical proof",
+        }
+
+
+def run_sdk_producer(robot, *, connect: str, domain: int, layout, seconds=0.0) -> dict:
+    from pathlib import Path
+
+    from .motion import MotionStream
+
+    names = json.loads(Path(layout).read_text())
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ValueError("--layout must be a JSON list of ordered joint names")
+    mapping = JointLayout.from_names(names, robot.names)
+    reference = MotionStream(robot, connect=connect, track_freshness=True)
+    try:
+        transport = DdsTransport(domain)
+        producer = Producer(robot, mapping, transport, reference)
+        return producer.run(seconds=seconds)
+    finally:
+        reference.close()

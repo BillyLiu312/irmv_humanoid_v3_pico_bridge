@@ -41,6 +41,22 @@ def main():
             p.add_argument("--controller-bind", default="tcp://*:5592")
             p.add_argument("--hz", type=float, default=50)
             p.add_argument("--calibration", type=Path)
+    p = sub.add_parser(
+        "sdk-producer",
+        help="Run the frozen policy as an SDK external producer over DDS",
+    )
+    p.add_argument("--connect", required=True, help="Reference ZMQ publisher address")
+    p.add_argument("--domain", type=int, required=True, help="DDS domain")
+    p.add_argument(
+        "--layout",
+        type=Path,
+        required=True,
+        help=(
+            "JSON ordered SDK joint-name list; for the fixed-neck SDK use "
+            "configs/irmv_fixed_neck.layout.json"
+        ),
+    )
+    p.add_argument("--seconds", type=float, default=0)
     p = sub.add_parser("calibrate-pico")
     p.add_argument(
         "--height", type=float, required=True, help="Operator measured height, meters"
@@ -56,6 +72,10 @@ def main():
 
     if command == "prepare":
         result = prepare()
+    elif command == "sdk-producer":
+        from .sdk_producer import run_sdk_producer
+
+        result = run_sdk_producer(Robot(), **args)
     else:
         robot = Robot()
         if command == "replay":

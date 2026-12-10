@@ -11,6 +11,7 @@ configs/xrobot_to_irmv.calibrated*.json
 reports/*.jsonl
 dist/
 .ruff_cache/
+build/sdk_dds/
 *.log
 tests.xml
 .env
