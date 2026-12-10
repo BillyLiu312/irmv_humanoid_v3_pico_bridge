@@ -41,6 +41,20 @@ Pico PC Service、Python binding、全身标定和跨机器连接见 [主运行�
 
 策略顺序和训练参数见 `artifacts/policy/irmv_wbc.sdk_manifest.json`。输入为 float32 一维 `proprio[810]`、`root_quat_hist[80]`、`ref_joint_pos[300]`、`ref_root[84]`，输出 `action[25]`。策略 50 Hz；目标角 `q0 + scale * action`，图内已含参考分支。缓冲当前参考延迟 260 ms，断流保持最后参考；真机适配需要实现起始姿态过渡、急停、限位和断流处置。
 
+## 外部 producer 的部署输入（可选）
+
+`irmv-teleop sdk-producer` 需要显式 SDK 源码和构建目录。部署机先安装 SDK 和 CycloneDDS 11.0.1 前缀，再执行：
+
+```bash
+IRMV_SDK_SOURCE=/path/to/irmv_humanoid_sdk \
+IRMV_SDK_BUILD=/path/to/irmv_humanoid_sdk/build/sim \
+  bash scripts/setup_sdk_dds.sh
+```
+
+脚本从 SDK IDL 生成 `build/sdk_dds/python`，并从该构建的 `cyclonedds-prefix` 安装同版本 Python binding；不写 SDK 检出，也不改变默认命令的依赖。运行时、应用、回放发布者和 producer 的启动顺序、终端按键、私有 domain/临时端口约束以及完整的 `tests/test_sdk_replay_e2e.py` 命令见 [主运行说明](README.zh-CN.md) 的“作为 SDK 外部 producer 运行（可选）”。
+
+Fake 夹具由冻结策略 manifest 和默认回放首帧生成，包含有效 IMU、25 个顺序关节和按首帧策略命令推导的连续性界；不复制 SDK 的两关节演示夹具。参考使用该首帧的 held 片段而不是行走全片段，因为静态 Fake 反馈无法跟随真实行走；验收目标是外部目标 feed 与显式接管，不是行走或动态可行性。冻结策略在静态反馈上的踝 roll 目标略超训练限位，夹具因此只为该两关节声明策略静态目标包络加余量的 Fake 专用位置范围，其余关节保持训练限位；runtime 检查逻辑和 ONNX 输出均不修改。验收证据为 runtime trace、独立 DDS `ExternalTarget` feed、应用/producer/回放日志和 `summary.json`。只切断回放时 producer、应用和 runtime 都存活，producer 不再发布新目标，runtime 以 `COMMAND_TIMEOUT` 回 Damping，旧 feed 序号不再被采纳；重启回放后 producer 从原进程序号继续发布，但 SDK 不会自动接管，操作员必须回到 Ready 再按 `g` 重新选择。该验收是 SDK Fake 后端采纳，不是物理执行、闭环平衡、真实 Pico 或真机验证。
+
 ## 来源与验证范围
 
 固定 run 为 `description_aligned_rubber_hands_s0_20261210`；ONNX 和本体的 SHA256 见 `configs/project.json` 及包内 manifest。名称和三个腕关节正方向对齐 description `42c884a`，根连杆为 `pelvis`；25 主动关节、颈部固定，原 IRMV 连接件、G1 橡胶手、碰撞体、惯量、髋部参考系和 PD 均保留。升级前备份旧 `artifacts/`，旧人体标定需要重新生成。

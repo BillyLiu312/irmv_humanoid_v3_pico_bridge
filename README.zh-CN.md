@@ -72,6 +72,64 @@ uv run --frozen irmv-teleop sim --viewer \
 
 需要两台机器之间能够访问发布端 TCP 28701 和 5592。Pico 与 XRoboToolkit PC Service 之间另有其自身的采集连接。
 
+## 作为 SDK 外部 producer 运行（可选）
+
+`irmv-teleop sdk-producer` 让现有冻结策略直接成为 SDK 的外部 producer：Python 进程读取 ZMQ 参考、处理 `RobotState`、运行 ONNX，并在反馈和参考都有效时按既有 50 Hz 主机节拍向独立 topic `irmv/v1/external_target` 发布未授权的 `ExternalTarget`。它不等待 prepare/authorization，不持有 session 或 epoch，也不写 `irmv/v1/joint_command`；SDK 应用只在操作员按键后选择来源并请求接管。producer 进程每次启动生成一个 16 字节随机实例 ID，目标序号在该进程生命周期内单调递增，不因 SDK 选择、断流恢复或 runtime 重启而重置。它不是默认依赖；没有生成类型时原有 `publish`、`sim`、`replay` 命令不受影响。SDK 源码、IDL、topic、QoS 和 runtime 状态机均不修改。
+
+先以显式 SDK 源码和构建目录生成 Python 类型，并安装与 SDK 同一 CycloneDDS 11.0.1 的 Python binding：
+
+```bash
+IRMV_SDK_SOURCE=/path/to/irmv_humanoid_sdk \
+IRMV_SDK_BUILD=/path/to/irmv_humanoid_sdk/build/sim \
+  bash scripts/setup_sdk_dds.sh
+```
+
+`IRMV_SDK_BUILD` 用包含 `cyclonedds-prefix` 的构建目录（`build/sim`）；生成类型默认在 `build/sdk_dds/python`，也可用 `IRMV_SDK_DDS_GENERATED` 指定。脚本只写本仓库的生成目录和本仓库 `.venv`，不写 SDK 检出。
+
+手工启动顺序与 SDK 外部 producer 验收一致。运行时和应用使用同一个私有 25 关节 Fake 配置；运行时额外使用 Fake 专用参数：
+
+```bash
+# 1. SDK runtime（private domain，loopback/私有 Fake 配置）
+robot_runtime --config /absolute/private/run.json --domain 211 \
+  --fake-scenario /absolute/private/fake_scenario.json \
+  --output-trace /absolute/private/trace.jsonl
+
+# 2. SDK application：本地策略不加载；外部 feed 由应用独立读取
+application --config /absolute/private/run.json --domain 211 \
+  --locomotion-source none
+
+# 3. 真实回放发布器（端口按需分配，不使用固定主机端口）
+uv run --frozen irmv-teleop publish --source replay --hz 50 \
+  --motion /absolute/private/replay_held.npz \
+  --bind tcp://127.0.0.1:<reference-port> \
+  --controller-bind tcp://127.0.0.1:<controller-port>
+
+# 4. producer：参考地址、DDS domain 和 SDK 有序关节名 JSON
+uv run --frozen irmv-teleop sdk-producer \
+  --connect tcp://127.0.0.1:<reference-port> --domain 211 \
+  --layout configs/irmv_fixed_neck.layout.json
+```
+
+仓库随附 `configs/irmv_fixed_neck.layout.json`：SDK 顺序的 25 个关节名，对应 `config/irmv_fixed_neck/model.json`，其 `layout_id` 为 `e7b40c9a716e3e478f5705d6e86162600d8c4cace38dd3c0a0c285ec6b916033`。当前策略（`description_aligned_rubber_hands_s0_20261210`）已按同一份机器人描述命名并训练，`policy_joint_names` 与该列表完全一致且顺序相同，因此 producer 只做同名重排和 `layout_id` 校验，不再包含别名或反号映射。换本体或换策略后仍须保证两侧名字集合相同、`layout_id` 匹配，否则 producer 拒绝启动。
+
+producer 可以在 SDK 之前或之后启动；参考和反馈未同时有效时它保持沉默。操作端用 SDK 终端：`d` 进入 Damping，`i` 进入 Ready，`g` 从 Ready 请求 External，`d` 停止，`x` 退出。`g` 对当时可见的合格来源只做一次选择：没有来源或来源不唯一时拒绝本次请求并保持 Ready，不会自动重试或触发接管；唯一来源通过 runtime 的当前状态、布局、新鲜度和连续性检查后才进入 External。producer 在接管前也持续发布 feed，所以 SDK 无需等待或重启。
+
+只切断参考发布器时，producer 不再产生新目标，但进程、应用和 runtime 继续运行；runtime 按自身命令时限回退到 Damping（`CommandTimeout`）。参考恢复后 producer 从原进程序号继续发布，SDK 不会自动重新接管；操作员需先回到 Ready，再按 `g` 重新选择。Fake 后端上的采纳只证明 SDK 接受了外部目标，不证明物理执行或平衡。
+
+自动验收（测试自己生成 25 关节 Fake 配置、私有临时目录、私有 DDS domain 和临时 ZMQ 端口）：
+
+```bash
+IRMV_SDK_SOURCE=/path/to/irmv_humanoid_sdk \
+IRMV_SDK_BUILD=/path/to/irmv_humanoid_sdk/build/sim \
+  uv run --frozen python -m pytest -q tests/test_sdk_replay_e2e.py
+```
+
+`tests/sdk_fake.py` 从冻结 `artifacts/policy/irmv_wbc.sdk_manifest.json` 和默认回放派生夹具：25 个顺序关节名（SDK 布局为策略顺序的反序，故意不是恒等映射）、真实限位/增益/动作尺度、回放首帧的初始关节角和与 `base_link` 对齐的有效 IMU。参考片段由该首帧保持（held）而成：Fake 反馈是静态的，真实行走参考会在接管前就与它分离，因此验收只要求“冻结回放起点”一致，不把该夹具当作行走或动态可行性。连续性界按冻结策略在该初始状态下的首帧命令及 120 步静态反馈目标包络逐关节推导（包络相对初始姿态的最大偏移 + 0.05 rad，下限 0.1 rad），生产 runtime 的检查逻辑不放松、ONNX 输出不裁剪。
+
+冻结策略在静态反馈上的后续目标会略微超出训练/URDF 的踝 roll 限位（约 ±0.22 rad）。夹具只为 `left_ankle_roll` / `right_ankle_roll` 声明由该策略 120 步静态反馈目标包络加 0.02 rad 余量得到的 Fake 专用位置范围（约 -0.22..0.278 与 -0.22..0.450），其余关节保持训练限位；范围记录在 `fixture.json`。这是 Fake 后端的支持范围，不是真机限位或放松 SDK 运行时逻辑：runtime 仍按声明的范围拒绝越界帧。
+
+可复现证据包括 runtime `--output-trace`、独立 DDS 观察到的 `ExternalTarget` feed、应用/producer/回放日志，以及测试目录下的 `summary.json`；失败的 pytest 临时目录会保留。验收覆盖：SDK 先进入 Ready、producer 后启动且参考未到时保持沉默、无来源时 `g` 被拒绝并保持 Ready、feed 中多帧目标在 `g` 后被 runtime 采纳且目标内容与 feed 一致、只切断回放后三个进程存活且 producer 仍收到递增 `RobotState`、runtime 以 `CommandTimeout` 回 Damping 且 loss 后无新 feed、重启回放不自动接管、人工回到 Ready 后第二次 `g` 采纳新的 feed 序号。以上只证明 SDK Fake 后端采纳目标，不证明物理执行、闭环平衡、真实 Pico 或真机接口。
+
 ## 接入真实 Pico，但仍只控制 MuJoCo
 
 在能接收 Pico 的 Linux PC 上安装 XRoboToolkit PC Service，按上游说明佩戴腿部追踪器并完成全身标定。不是只有头显和两个手柄的稀疏控制方案。上游安装文档：
