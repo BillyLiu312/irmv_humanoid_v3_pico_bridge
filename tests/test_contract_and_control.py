@@ -203,3 +203,12 @@ def test_local_pico_adapter_matches_upstream_transform():
     out = pico.read()
     np.testing.assert_allclose(out["Pelvis"][0], [0.1, -0.3, 0.2])
     np.testing.assert_allclose(out["Pelvis"][1], [np.sqrt(0.5), np.sqrt(0.5), 0, 0])
+
+
+def test_shipped_sdk_layout_matches_the_frozen_policy(robot):
+    from irmv_teleop.paths import ROOT
+
+    layout = json.loads((ROOT / "configs/irmv_fixed_neck.layout.json").read_text())
+    # The policy now uses the description names; the shipped SDK layout must be
+    # exactly the policy order, or the producer would refuse the run.
+    assert layout == robot.names
