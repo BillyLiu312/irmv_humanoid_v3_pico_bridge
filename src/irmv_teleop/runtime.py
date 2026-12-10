@@ -21,7 +21,7 @@ def viewer_for(robot, io, port):
         io.data,
         label="IRMV PartyMimic MuJoCo",
         port=port,
-        tracked_body_id=robot.model.body("base_link").id,
+        tracked_body_id=robot.model.body(robot.root_body).id,
     )
 
 

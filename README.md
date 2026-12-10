@@ -9,7 +9,9 @@ See [the Chinese runbook](README.zh-CN.md) for the full setup, controls, timing 
 
 This directory reuses pinned EGalahad/sim2real motion buffering and `supermimic` observations, GMR IK, and the existing IRMV 25-joint ONNX. A CPU MuJoCo `RobotIO` replaces hardware. Policy: 50 Hz; physics: 200 Hz. Frozen assets and policy are installed from the Release bundle or copied from the original training checkout; the original training run is never edited.
 
-Current version: `v1_2_rubber_hands_s0_20261208`, using IRMV v1.2 connectors plus matching G1 rubber palms, inward-facing palms, fixed neck and 25 active joints. The new ONNX and robot hashes are pinned together. [Release deployment bundle](https://github.com/BillyLiu312/irmv_humanoid_v3_pico_bridge/releases/tag/irmv_humanoid_v1_2_20261208). Recorded direct, buffered, TCP replay and synthetic-IK/TCP paths passed; 11 contract tests and standalone bundle installation passed. Live Pico/hardware capture remains unvalidated.
+Current version: `description_aligned_rubber_hands_s0_20261210`, release [`irmv_humanoid_v3_description_20261210`](https://github.com/BillyLiu312/irmv_humanoid_v3_pico_bridge/releases/tag/irmv_humanoid_v3_description_20261210). Joint/link names and three wrist signs follow description commit `42c884a`; the existing IRMV connectors, G1 rubber palms, collision meshes, inertia, hip frames, limits and gains are retained. Root body is `pelvis`; joints use the upstream `_joint` names. The ONNX and robot hashes are pinned together. Validation evidence is in `reports/validation.json`; live Pico and hardware capture remain unvalidated.
+
+The same 40 complete IRMV motions are converted by exact name/sign mapping, with zero body-FK error over 441140 frames and identical contact distances on 902 samples. The policy is trained fresh with unchanged hyperparameters. Use the matching bundle, reference names and calibration fingerprint; old joint conventions or human calibrations cannot be mixed with this version. Keep or back up an existing `artifacts/` directory before installing the new bundle. Historical releases remain available.
 
 ```bash
 bash scripts/setup.sh

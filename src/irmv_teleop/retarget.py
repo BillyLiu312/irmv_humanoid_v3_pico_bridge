@@ -12,7 +12,7 @@ from .paths import SCENE, write_json
 
 # One source point per task, matching GMR's source-keyed task dictionaries.
 CORRESPONDENCE = {
-    "base_link": "Pelvis",
+    "pelvis": "Pelvis",
     "torso_link": "Spine3",
     "left_hip_yaw_link": "Left_Hip",
     "right_hip_yaw_link": "Right_Hip",
@@ -26,8 +26,8 @@ CORRESPONDENCE = {
     "right_shoulder_yaw_link": "Right_Shoulder",
     "left_elbow_link": "Left_Elbow",
     "right_elbow_link": "Right_Elbow",
-    "left_wrist_end_link": "Left_Wrist",
-    "right_wrist_end_link": "Right_Wrist",
+    "left_wrist_pitch_link": "Left_Wrist",
+    "right_wrist_pitch_link": "Right_Wrist",
 }
 XROBOT_NAMES = [
     "Pelvis",
@@ -151,7 +151,7 @@ def make_calibration(
         table1[body] = [source, pos_cost, ori_cost, pos_offset, rot_offset]
         table2[body] = [source, pos_cost, ori_cost, pos_offset, rot_offset]
     cfg = {
-        "robot_root_name": "base_link",
+        "robot_root_name": robot.root_body,
         "human_root_name": "Pelvis",
         "ground_height": 0.0,
         "human_height_assumption": actual_human_height,

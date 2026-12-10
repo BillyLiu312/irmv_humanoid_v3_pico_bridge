@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
 
@@ -18,8 +19,9 @@ from irmv_teleop.paths import CONFIG, ROOT, ROBOT, SCENE, POLICY, sha256, write_
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--seconds", type=float, default=6)
+    ap.add_argument("--output-dir", type=Path)
     args = ap.parse_args()
-    out = ROOT / "reports/v1_2_visualization"
+    out = args.output_dir or ROOT / "reports" / (CONFIG["run_id"] + "_visualization")
     out.mkdir(parents=True, exist_ok=True)
     tree = ET.parse(SCENE)
     xml = tree.getroot()
@@ -61,7 +63,7 @@ def main():
         for frame in range(0, count, 2):
             canvas = Image.new("RGB", (1280, 520), "white")
             draw = ImageDraw.Draw(canvas)
-            draw.text((12, 8), label+f" | IRMV v1.2 | t={frame*.02:.2f}s", font=font, fill="#263447")
+            draw.text((12, 8), label+f" | IRMV description aligned | t={frame*.02:.2f}s", font=font, fill="#263447")
             for panel, q in enumerate((actual[frame], reference[frame])):
                 data.qpos[:] = q
                 mujoco.mj_forward(m, data)
@@ -84,7 +86,7 @@ def main():
     renderer.close()
     listing = out / "concat.txt"
     listing.write_text("".join("file '"+r["video"]+"'\n" for r in rows))
-    montage = out / "bridge_v1_2_montage.mp4"
+    montage = out / "bridge_montage.mp4"
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
         "-c", "copy", "-movflags", "+faststart", str(montage)], check=True)
     subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(montage), "-f", "null", "-"], check=True)
@@ -94,7 +96,7 @@ def main():
         "scope": "Actual bridge ONNX/MuJoCo direct, buffered and TCP replay plus synthetic body-to-IK reference. No live Pico or robot validation."}
     write_json(out / "validation.json", result)
     cards = "".join('<h2>'+r['label']+'</h2><video controls preload="metadata" src="'+r['video']+'"></video>' for r in rows)
-    (out / "index.html").write_text('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>body{font:16px system-ui;max-width:1280px;margin:30px auto;line-height:1.7}video{width:100%}</style><h1>IRMV v1.2 Pico bridge 仿真验证</h1><p>左侧为新 ONNX 驱动的 MuJoCo 仿真，右侧为桥接实际消费的参考。合成输入由机器人 FK 生成，经 GMR IK 和 TCP 传输；这不是实际 Pico 人体采集。</p><video controls src="bridge_v1_2_montage.mp4"></video>'+cards+'<p><a href="validation.json">验证记录</a></p></html>')
+    (out / "index.html").write_text('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>body{font:16px system-ui;max-width:1280px;margin:30px auto;line-height:1.7}video{width:100%}</style><h1>IRMV '+CONFIG["run_id"]+' Pico bridge 仿真验证</h1><p>左侧为新 ONNX 驱动的 MuJoCo 仿真，右侧为桥接实际消费的参考。合成输入由机器人 FK 生成，经 GMR IK 和 TCP 传输；这不是实际 Pico 人体采集。</p><video controls src="bridge_montage.mp4"></video>'+cards+'<p><a href="validation.json">验证记录</a></p></html>')
     print(json.dumps({"status": "PASS", "visualization": str(out / "index.html"), "montage": str(montage), "seconds": result["montage_seconds"]}, indent=2))
 
 

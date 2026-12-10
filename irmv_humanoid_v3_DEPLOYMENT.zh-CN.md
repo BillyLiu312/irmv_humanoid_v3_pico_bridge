@@ -6,7 +6,7 @@
 | --- | --- |
 | 训练与控制器源码 | https://github.com/BillyLiu312/irmv_humanoid_v3_partymimic |
 | Pico、IK、缓冲、ONNX 推理、MuJoCo 后端 | https://github.com/BillyLiu312/irmv_humanoid_v3_pico_bridge |
-| 冻结运行资源 | 本仓库 Release `irmv_humanoid_v1_2_20261208` |
+| 冻结运行资源 | 本仓库 Release `irmv_humanoid_v3_description_20261210` |
 
 ## 新机器安装
 
@@ -24,10 +24,10 @@ bash scripts/demo.sh replay
 
 `setup.sh` 固定上游 sim2real/GMR 提交并应用补丁，安装锁定 Python 依赖，缺少原训练目录时自动下载部署包。解包前校验 `configs/project.json` 中的 SHA256，随后核对包内逐文件哈希。`artifacts/` 不进入 Git，默认回放从 `artifacts/motions/` 读取。
 
-也可先通过浏览器下载对应版本 Release 的 `irmv_humanoid_v1_2_deploy.tar.gz`，离线复制到目标机器后安装：
+也可先通过浏览器下载对应版本 Release 的 `irmv_humanoid_v3_description_20261210_deploy.tar.gz`，离线复制到目标机器后安装：
 
 ```bash
-python3 scripts/irmv_humanoid_v3_artifacts.py install /path/to/irmv_humanoid_v1_2_deploy.tar.gz
+python3 scripts/irmv_humanoid_v3_artifacts.py install /path/to/irmv_humanoid_v3_description_20261210_deploy.tar.gz
 bash scripts/setup.sh
 ```
 
@@ -43,9 +43,9 @@ Pico PC Service、Python binding、全身标定和跨机器连接见 [主运行�
 
 ## 来源与验证范围
 
-固定 run 为 `v1_2_rubber_hands_s0_20261208`，ONNX SHA256 为 `14102cc1185b765fe3df2c7a9a75c9dc5f7b3a6ca1917c402e471c57e5b4ca42`。25 主动关节、颈部固定、原 IRMV 连接件与对应 G1 橡胶手、踝 pitch/roll Kd=1。
+固定 run 为 `description_aligned_rubber_hands_s0_20261210`；ONNX 和本体的 SHA256 见 `configs/project.json` 及包内 manifest。名称和三个腕关节正方向对齐 description `42c884a`，根连杆为 `pelvis`；25 主动关节、颈部固定，原 IRMV 连接件、G1 橡胶手、碰撞体、惯量、髋部参考系和 PD 均保留。升级前备份旧 `artifacts/`，旧人体标定需要重新生成。
 
-数值、短时物理闭环、TCP ZMQ、合成 IK 和网页检查见 `reports/validation.json`；这些结果未覆盖真实 Pico 和机器人。训练评估结果保存在控制器仓库的 `deploy/irmv_humanoid_v1_2/`。
+数值、短时物理闭环、TCP ZMQ、合成 IK 和网页检查见 `reports/validation.json`；这些结果未覆盖真实 Pico 和机器人。训练评估结果保存在控制器仓库的 `deploy/irmv_humanoid_v3_description_20261210/`。
 
 独立安装验证见 `reports/irmv_humanoid_v3_standalone_validation.json`：使用独立 Python 环境和安装后的 Release 归档，旁边没有 PartyMimic 训练目录。固定提交的上游依赖源码复用了本地缓存。
 

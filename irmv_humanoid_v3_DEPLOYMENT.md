@@ -6,7 +6,7 @@ The two repositories preserve training/controller sources and the online bridge 
 | --- | --- |
 | Training and controller sources | https://github.com/BillyLiu312/irmv_humanoid_v3_partymimic |
 | Pico, IK, buffering, ONNX inference and MuJoCo backend | https://github.com/BillyLiu312/irmv_humanoid_v3_pico_bridge |
-| Frozen runtime bundle | This repository's `irmv_humanoid_v1_2_20261208` Release |
+| Frozen runtime bundle | This repository's `irmv_humanoid_v3_description_20261210` Release |
 
 ## Install on a new machine
 
@@ -24,10 +24,10 @@ bash scripts/demo.sh replay
 
 Setup checks out pinned sim2real/GMR revisions, applies the recorded patches and installs locked Python dependencies. When the original training run is absent, it downloads the bundle. Installation checks the archive SHA256 pinned in `configs/project.json` and every bundled file. `artifacts/` stays outside Git; the default replay is loaded from `artifacts/motions/`.
 
-Alternatively, download `irmv_humanoid_v1_2_deploy.tar.gz` from the versioned Release using a browser and copy it to the target machine:
+Alternatively, download `irmv_humanoid_v3_description_20261210_deploy.tar.gz` from the versioned Release using a browser and copy it to the target machine:
 
 ```bash
-python3 scripts/irmv_humanoid_v3_artifacts.py install /path/to/irmv_humanoid_v1_2_deploy.tar.gz
+python3 scripts/irmv_humanoid_v3_artifacts.py install /path/to/irmv_humanoid_v3_description_20261210_deploy.tar.gz
 bash scripts/setup.sh
 ```
 
@@ -43,9 +43,9 @@ The policy joint order and training parameters are in `artifacts/policy/irmv_wbc
 
 ## Provenance and validation scope
 
-Frozen run: `v1_2_rubber_hands_s0_20261208`. ONNX SHA256: `14102cc1185b765fe3df2c7a9a75c9dc5f7b3a6ca1917c402e471c57e5b4ca42`. The embodiment has 25 active joints, a fixed neck, IRMV v1.2 connectors and matching fixed G1 rubber palms and ankle pitch/roll Kd=1.
+Frozen run: `description_aligned_rubber_hands_s0_20261210`. ONNX and robot hashes are pinned in `configs/project.json` and the bundle manifest. Names and three wrist signs follow description `42c884a`, rooted at `pelvis`. The existing 25 active joints, fixed neck, IRMV connectors, G1 rubber palms, collision meshes, inertia, hip frames and gains are retained. Back up old artifacts before upgrading and regenerate human calibration for the new model fingerprint.
 
-Numerical, short physics rollout, TCP ZMQ, synthetic IK and viewer checks are recorded in `reports/validation.json`. They do not validate live Pico or hardware. Training evaluation evidence is under `deploy/irmv_humanoid_v1_2/` in the controller repository.
+Numerical, short physics rollout, TCP ZMQ, synthetic IK and viewer checks are recorded in `reports/validation.json`. They do not validate live Pico or hardware. Training evaluation evidence is under `deploy/irmv_humanoid_v3_description_20261210/` in the controller repository.
 
 The standalone installation check is recorded in `reports/irmv_humanoid_v3_standalone_validation.json`: an isolated Python environment, installed Release archive and no sibling PartyMimic training directory. Pinned upstream dependency checkouts were reused from the local cache.
 

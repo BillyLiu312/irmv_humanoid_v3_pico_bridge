@@ -129,12 +129,43 @@ def test_synthetic_ik_recovers_moving_pose(robot, tmp_path):
         Retargeter(robot, path)
     rt = Retargeter(robot, path, allow_synthetic=True)
     desired = q.copy()
-    desired[8] = 0.2
-    desired[11] = 0.3
+    for name, angle in {
+        "left_shoulder_pitch_joint": 0.2,
+        "left_elbow_joint": 0.3,
+        "left_wrist_roll_joint": 0.12,
+        "right_wrist_roll_joint": -0.08,
+        "right_wrist_pitch_joint": 0.09,
+    }.items():
+        desired[7 + robot.names.index(name)] = angle
     moved = robot_as_human(robot, desired)
     for _ in range(25):
         actual = rt.step(moved)
     np.testing.assert_allclose(actual, desired, atol=1e-4)
+
+
+def test_description_names_and_positive_wrist_rotations(robot):
+    from scipy.spatial.transform import Rotation
+
+    assert robot.root_body == "pelvis"
+    assert robot.names[0] == "waist_yaw_joint"
+    assert len(robot.names) == 25 and all(name.endswith("_joint") for name in robot.names)
+    expected = {
+        "left_wrist_roll_joint": np.array([1.0, 0.0, 0.0]),
+        "right_wrist_roll_joint": np.array([1.0, 0.0, 0.0]),
+        "right_wrist_pitch_joint": np.array([0.0, 1.0, 0.0]),
+    }
+    for name, axis in expected.items():
+        data = mujoco.MjData(robot.model)
+        data.qpos[:] = robot.default_qpos
+        data.qpos[7:] = 0
+        mujoco.mj_kinematics(robot.model, data)
+        joint = robot.model.joint(name).id
+        body = robot.model.jnt_bodyid[joint]
+        before = data.xmat[body].reshape(3, 3).copy()
+        data.qpos[robot.model.jnt_qposadr[joint]] = 0.1
+        mujoco.mj_kinematics(robot.model, data)
+        delta = before.T @ data.xmat[body].reshape(3, 3)
+        np.testing.assert_allclose(Rotation.from_matrix(delta).as_rotvec(), 0.1 * axis, atol=1e-10)
 
 
 @pytest.mark.parametrize("identity", [None, "0" * 64])

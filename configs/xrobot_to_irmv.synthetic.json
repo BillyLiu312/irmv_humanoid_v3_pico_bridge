@@ -1,5 +1,5 @@
 {
-  "robot_root_name": "base_link",
+  "robot_root_name": "pelvis",
   "human_root_name": "Pelvis",
   "ground_height": 0.0,
   "human_height_assumption": 1.3660728881517032,
@@ -24,7 +24,7 @@
     "Right_Wrist": 1.0
   },
   "ik_match_table1": {
-    "base_link": [
+    "pelvis": [
       "Pelvis",
       20.0,
       10.0,
@@ -248,7 +248,7 @@
         0.0
       ]
     ],
-    "left_wrist_end_link": [
+    "left_wrist_pitch_link": [
       "Left_Wrist",
       20.0,
       5.0,
@@ -264,7 +264,7 @@
         0.0
       ]
     ],
-    "right_wrist_end_link": [
+    "right_wrist_pitch_link": [
       "Right_Wrist",
       20.0,
       5.0,
@@ -282,7 +282,7 @@
     ]
   },
   "ik_match_table2": {
-    "base_link": [
+    "pelvis": [
       "Pelvis",
       20.0,
       10.0,
@@ -506,7 +506,7 @@
         0.0
       ]
     ],
-    "left_wrist_end_link": [
+    "left_wrist_pitch_link": [
       "Left_Wrist",
       20.0,
       5.0,
@@ -522,7 +522,7 @@
         0.0
       ]
     ],
-    "right_wrist_end_link": [
+    "right_wrist_pitch_link": [
       "Right_Wrist",
       20.0,
       5.0,
@@ -541,7 +541,7 @@
   },
   "irmv_calibration": {
     "synthetic": true,
-    "robot_model_sha256": "99735afb30d1568d5c21c0cfc658ed9d2a6c5184b610b59770cb8520174c6b70",
+    "robot_model_sha256": "2e81218e877ece2e7f82092da0a66606571653c050d2147b0d3124d2195232a7",
     "actual_human_height_m": 1.3660728881517032,
     "robot_height_m": 1.3660728881517032,
     "position_scale": 1.0,
@@ -584,7 +584,7 @@
       0.0,
       0.0
     ],
-    "calibrated_at_ns": 1796730715704194602,
+    "calibrated_at_ns": 1796896982944109524,
     "scope": "Numerical initial alignment; contact feasibility and live tracking require validation"
   }
 }

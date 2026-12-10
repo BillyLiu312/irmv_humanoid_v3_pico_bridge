@@ -22,3 +22,5 @@ reports/*
 !reports/irmv_humanoid_v3_standalone_validation.json
 !reports/irmv_humanoid_v1_2_visualization_validation.json
 !reports/irmv_humanoid_v1_2_contact_sheet.png
+!reports/irmv_humanoid_v3_description_20261210_validation.json
+!reports/irmv_humanoid_v3_description_20261210_standalone_validation.json

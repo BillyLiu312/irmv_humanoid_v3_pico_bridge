@@ -138,6 +138,7 @@ class Robot:
         self.effort = np.array([p[n]["effort"] for n in self.names])
         self.limits = np.array([[p[n]["lower"], p[n]["upper"]] for n in self.names])
         self.model = mujoco.MjModel.from_xml_path(str(SCENE))
+        self.root_body = self.resolved.get("root_body", self.model.body(1).name)
         self.model.geom_friction[:, 0] = 1.0
         assert [
             self.model.joint(i).name for i in range(1, self.model.njnt)
@@ -167,7 +168,7 @@ class Robot:
             mjcf_path=str(SCENE),
             default_qpos=tuple(self.default_qpos),
             root_joint_names=("floating_base",),
-            viewer_track_body_names=("base_link",),
+            viewer_track_body_names=(self.root_body,),
         )
 
     def fk(self, qpos, data=None):

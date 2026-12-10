@@ -8,7 +8,9 @@ GitHub 包：[`irmv_humanoid_v3_pico_bridge`](https://github.com/BillyLiu312/irm
 
 人体标定文件绑定生成时的冻结机器人参数哈希。更换关节轴、限位或手部安装后，需对新本体重新标定；旧版或缺少本体标识的标定文件会被拒绝。合成输入会自动生成当前模型的测试标定。
 
-训练来源固定为 `v1_2_rubber_hands_s0_20261208`，包括 IRMV v1.2 连接件与对应 G1 橡胶手、掌心相对、四个踝 Kd=1。`artifacts/` 是本目录内的冻结资产、策略和默认回放片段，可由 GitHub Release 安装；原工作区也可从相邻 PartyMimic 目录复制，`prepare` 不改原训练目录。
+训练来源固定为 `description_aligned_rubber_hands_s0_20261210`，配套 Release 为 `irmv_humanoid_v3_description_20261210`。名称和三个腕关节正方向对齐云端 description `42c884a`；保留现有 IRMV 连接件与 G1 橡胶手、全身碰撞体、惯量、髋部参考系、限位和 PD 参数。根连杆为 `pelvis`，关节使用云端 `_joint` 名称。`artifacts/` 是冻结资产、策略和默认回放片段，可由 GitHub Release 安装；原工作区也可从相邻 PartyMimic 目录复制，`prepare` 不改原训练目录。
+
+同一批 40 条完整动作只做精确名称/符号转换，441140 帧身体 FK 误差为零，902 处接触采样一致；按原超参数从头训练。不能混用旧名称/方向的参考动作、旧策略或旧人体标定。升级前保留或备份原 `artifacts/`，使用新包重新标定；旧 Release 保留。
 
 ```mermaid
 flowchart LR
@@ -111,7 +113,7 @@ uv run --frozen irmv-teleop publish --source pico --hz 50 --viewer --port 8081
 - 输入 ONNX：`proprio[810]`、`root_quat_hist[80]`、`ref_joint_pos[300]`、`ref_root[84]`，均为 float32，无 batch 维；输出 `action[25]`。
 - SDK 边界仍为 `read_state()` / `write_command(q_target, dq_target, tau_ff, kp, kd)`。当前唯一后端是 `MuJoCoRobotIO`。
 - 目标角 `q0+scale*action`；ONNX 已含参考分支，不再额外加参考角；前一动作反馈保存完整 action。
-- 四元数 wxyz；姿态/角速度对应 `base_link`，参考和实机历史逐帧同步。真实根部位置/线速度不会输入策略。
+- 四元数 wxyz；姿态/角速度对应 `pelvis`，参考和实机历史逐帧同步。真实根部位置/线速度不会输入策略。
 - 参考输入需连续 12 帧 f..f+11。在线缓冲使用当前 YAML 步号 -1..10，按 50 Hz 加默认 40 ms 容差，step 0 延迟 240 ms，当前参考 f 延迟 260 ms。实际网络、采集和计算另有开销；没有未来动作预测。
 - 发布器掉线后复用上游的最后一帧保持逻辑；参考停止不代表策略停止，物理闭环可能仍会失败。重连段使用上游 xy/yaw 连续性处理。
 - Pico 重定向纯 IK 没有支撑接触/动力学约束；不能据此保证任意真人动作都能被当前策略跟踪。
@@ -151,10 +153,10 @@ uv run --frozen irmv-teleop replay --seconds 6 --video --output reports/walk_pre
 上游小补丁仅将无关模型/离线数据/torch 依赖改为按需导入，以便纯 CPU 在线仿真不下载 H2 模型或安装训练框架。在线缓冲的本地子类额外严格校验 IRMV 名称/数值，并保留一个插值边界样本。完整 Python 依赖固定在 `uv.lock`，与 PartyMimic 的训练 `.venv` 独立。
 
 
-## 2026-12-08 v1.2 验证与可视化
+## 历史 2026-12-08 v1.2 验证与可视化
 
-当前 Release 使用训练冻结本体和新 ONNX：前臂关节名为 `forearm_pitch`，腰部 ±20°、双侧前臂 yaw ±135.7°、pitch ±65.7°。每侧保留 IRMV 连接件 0.075654 kg，只加对应 G1 橡胶手 0.170 kg；零位掌心相对，无额外旋转。
+历史 v1.2 Release 使用当时的冻结本体和 ONNX：前臂关节名为 `forearm_pitch`，腰部 ±20°、双侧前臂 yaw ±135.7°、pitch ±65.7°。每侧保留 IRMV 连接件 0.075654 kg，只加对应 G1 橡胶手 0.170 kg；零位掌心相对，无额外旋转。
 
-`uv run --frozen python scripts/validate.py --video` 检查 ONNX golden sample、模型哈希、缓冲和历史、PD、合成 IK、TCP 流与网页。完成后运行 `uv run --frozen python scripts/render_bridge_validation.py` 导出四条实际桥接路径的并排视频，位于 `reports/v1_2_visualization/index.html`。验证视频保存在本地，不包含在公开 GitHub Release 中。
+`uv run --frozen python scripts/validate.py --video` 检查 ONNX golden sample、模型哈希、缓冲和历史、PD、合成 IK、TCP 流与网页。完成后运行 `uv run --frozen python scripts/render_bridge_validation.py` 导出四条实际桥接路径的并排视频；当前版本输出到 `reports/<run_id>_visualization/index.html`，历史记录位于原 v1.2 的归档目录。
 
 新版本同时校验 ONNX 与 URDF/MJCF/参数哈希，防止旧模型和新策略混用。更换本体后需要重新做人体标定。已有 v1 artifact 目录需先移走或备份，再运行新版本 setup；旧 Release 保留。真实 Pico 和真机不在本轮仿真验证范围内。

@@ -107,7 +107,7 @@ class MotionStream(RealtimeMotionBuffer):
             motion_zmq_connect=connect,
             dt_s=0.02,
             tolerance_s=tolerance_s,
-            root_body_name="base_link",
+            root_body_name=robot.root_body,
         )
 
     def _set_layout_locked(self, *, joint_names, body_names):

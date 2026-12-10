@@ -1,0 +1,59 @@
+{
+  "status": "PASS",
+  "run_id": "description_aligned_rubber_hands_s0_20261210",
+  "archive_sha256": "169aaa526500e90e6ba5beb69bd16ba8d68d60344a09e4cd2bc87c65bbc764a8",
+  "policy_sha256": "4a7e36b746a43d75784427e10a41ebd31e462c7f196f95b2f0d0bd98019ccece",
+  "isolated_checkout": "/inspire/hdd/global_user/liumengfan-253108110079/lmf-workspace/irmv-humanoid-mimic/exports/irmv_humanoid_v3_description_20261210/standalone_validation/bridge",
+  "training_sibling_present": false,
+  "python_environment": "new checkout-local virtual environment",
+  "dependency_source": "local pinned git caches, same commits and patches as setup.sh",
+  "setup": "PASS",
+  "bundle_file_verification": "PASS",
+  "bridge_validation": {
+    "status": "PASS",
+    "run_id": "description_aligned_rubber_hands_s0_20261210",
+    "policy_sha256": "4a7e36b746a43d75784427e10a41ebd31e462c7f196f95b2f0d0bd98019ccece",
+    "contract_tests": "reports/tests.xml",
+    "direct_replay": "reports/validate_direct.json",
+    "buffer_replay": "reports/validate_buffer.json",
+    "streams": {
+      "replay": {
+        "status": "PASS",
+        "mode": "zmq_mujoco",
+        "policy_steps": 636,
+        "failure": null,
+        "final_control_mode": "policy",
+        "max_source_age_s": 0.098135337,
+        "wall_seconds": 13.003265948966146,
+        "motion_step_0_delay_s": 0.24,
+        "current_f_delay_s": 0.26,
+        "hardware_sdk_used": false
+      },
+      "synthetic": {
+        "status": "PASS",
+        "mode": "zmq_mujoco",
+        "policy_steps": 636,
+        "failure": null,
+        "final_control_mode": "policy",
+        "max_source_age_s": 0.033246335,
+        "wall_seconds": 13.00337758474052,
+        "motion_step_0_delay_s": 0.24,
+        "current_f_delay_s": 0.26,
+        "hardware_sdk_used": false
+      }
+    },
+    "viewer_http_status": 200,
+    "scope": "CPU MuJoCo without external support; replay and synthetic body FK inputs; real TCP ZMQ",
+    "live_pico_validated": false,
+    "real_robot_sdk_used": false,
+    "viewer_http_checked": true,
+    "video_artifact": null,
+    "remaining": [
+      "Pico receiver SDK/service installation on operator machine",
+      "Human still-pose calibration",
+      "Live human tracking and contact feasibility evaluation"
+    ]
+  },
+  "live_pico_validated": false,
+  "real_robot_sdk_used": false
+}
