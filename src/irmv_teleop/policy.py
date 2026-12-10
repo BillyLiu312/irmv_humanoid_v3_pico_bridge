@@ -76,7 +76,8 @@ class TrackingPolicy:
             term.reset()
         self._fresh = True
 
-    def step(self, reference):
+    def target(self, reference):
+        """Compute ``(action, q_target)`` without touching the command lane."""
         self.env.motion_data = reference
         self._read_state()
         if not self._fresh:
@@ -94,9 +95,13 @@ class TrackingPolicy:
         if not np.isfinite(action).all():
             raise FloatingPointError("Non-finite ONNX action")
         target = self.robot.q0 + self.robot.scale * action
+        self.previous_action = action.copy()
+        self.last_feeds = feeds
+        return action, target
+
+    def step(self, reference):
+        action, target = self.target(reference)
         self.io.write_command(
             target, np.zeros(25), np.zeros(25), self.robot.kp, self.robot.kd
         )
-        self.previous_action = action.copy()
-        self.last_feeds = feeds
         return action, target
