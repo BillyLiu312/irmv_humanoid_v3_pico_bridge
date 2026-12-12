@@ -126,6 +126,7 @@ def publish(
     seq = 0
     paused = source == "pico"
     previous_x = False
+    pico_status = None
     last = None
     disconnected = False
     anchor = None
@@ -160,6 +161,24 @@ def publish(
                         if not paused:
                             anchor = None
                     previous_x = buttons["X"]
+                    status = (human is not None, paused)
+                    if status != pico_status:
+                        pico_status = status
+                        if human is None:
+                            state = "NO BODY DATA"
+                            hint = (
+                                "Check headset connection and full-body tracking. "
+                                f"X gate is {'paused' if paused else 'open'}."
+                            )
+                        elif paused:
+                            state = "PREVIEW ONLY"
+                            hint = "Body tracking received; press PICO controller X to stream."
+                        else:
+                            state = "LIVE"
+                            hint = (
+                                "Body tracking received; publishing reference frames."
+                            )
+                        print(f"[PICO] {state} — {hint}", flush=True)
                 message = PicoControllerStateMessage(
                     timestamp_ns=time.time_ns(), **buttons
                 )

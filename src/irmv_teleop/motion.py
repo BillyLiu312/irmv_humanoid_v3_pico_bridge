@@ -39,9 +39,7 @@ def _strict_integral(value, name):
         raise ValueError(f"Strict reference payload requires an integer {name}")
     result = int(scalar)
     if result < 0:
-        raise ValueError(
-            f"Strict reference payload requires a nonnegative {name}"
-        )
+        raise ValueError(f"Strict reference payload requires a nonnegative {name}")
     return result
 
 
@@ -142,9 +140,7 @@ class MotionStream(RealtimeMotionBuffer):
 
     REFERENCE_TIMEOUT_NS = 150_000_000
 
-    def __init__(
-        self, robot, connect=None, tolerance_s=0.04, track_freshness=False
-    ):
+    def __init__(self, robot, connect=None, tolerance_s=0.04, track_freshness=False):
         self.expected_joints, self.expected_bodies = robot.names, robot.bodies
         self.track_freshness = bool(track_freshness)
         # Freshness state must exist before super().__init__ can start the ZMQ thread.
@@ -318,18 +314,26 @@ class MotionStream(RealtimeMotionBuffer):
             times = now - self._delay_ns + self._future_steps_ns
             return generation, self._sample_window(times)
 
-    def reference_ready(
-        self, now_ns: int, monotonic_ns: int
-    ) -> tuple[int, bool]:
+    def reference_ready(self, now_ns: int, monotonic_ns: int) -> tuple[int, bool]:
         """Validate the window without allocating samples, sharing freshness state."""
         if not self.track_freshness:
             raise RuntimeError(
                 "reference_ready requires MotionStream(track_freshness=True)"
             )
         with self._reference_lock:
-            return self._reference_window_ready_locked(
-                int(now_ns), int(monotonic_ns)
-            )
+            return self._reference_window_ready_locked(int(now_ns), int(monotonic_ns))
+
+    def reference_status(self, now_ns: int) -> str:
+        """Describe an unavailable reference without changing its admission state."""
+        with self._reference_lock:
+            stamp = self._last_reference_publish_ns
+            if stamp is None:
+                return "no_frames"
+            if abs(now_ns - stamp) >= self.REFERENCE_TIMEOUT_NS:
+                return "stale"
+            if self._reference_paused:
+                return "paused"
+            return "buffering"
 
     @contextmanager
     def reference_guard(
@@ -366,11 +370,7 @@ class MotionStream(RealtimeMotionBuffer):
         last_ns = offset_ns + int(self._future_steps_ns[-1])
         with self._lock:
             stamps = self._timestamps_ns
-            if (
-                len(stamps) < 2
-                or first_ns < stamps[0]
-                or last_ns > stamps[-1]
-            ):
+            if len(stamps) < 2 or first_ns < stamps[0] or last_ns > stamps[-1]:
                 return self._reference_generation, False
         return self._reference_generation, True
 

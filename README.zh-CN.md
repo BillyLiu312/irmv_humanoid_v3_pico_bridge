@@ -161,6 +161,11 @@ uv run --frozen irmv-teleop calibrate-pico --height 1.75
 uv run --frozen irmv-teleop publish --source pico --hz 50 --viewer --port 8081
 ```
 
+8081 在动作流暂停时也会显示实时重定向；按手柄 `X` 才开始发送可供接管的参考。
+
+`publish` 只在追踪或 X 状态变化时提示：`NO BODY DATA` 表示没收到新骨架，`PREVIEW ONLY` 表示已有骨架但参考流暂停，`LIVE` 表示正在发布参考帧。
+`sdk-producer` 默认只输出状态变化和错误；看到 `STREAMING` 表示已开始写 DDS 目标，不代表 SDK 已接管。若需要逐类诊断事件和时间戳，给 `sdk-producer` 加 `--log-format json`。
+
 仿真端运行前面的 `sim` 命令。先检查 8081 页面中的重定向参考，再按 `X` 放开动作流，按 `A` 将仿真初始化到当前参考，按 `A+B` 开启策略。`B` 在本沙盒中冻结仿真；网页也可进行 Reset、Start 和 Freeze。Pico 模式默认不自动启动策略。当前机器人末端为固定橡胶手，扳机不会改变手部自由度。
 
 真实 Pico 输入目前尚未连接验证。本目录会拒绝把 `synthetic` 生成的标定用于真实 Pico。

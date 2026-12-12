@@ -83,6 +83,38 @@ def _append_segment(
         )
 
 
+def test_reference_status_distinguishes_x_pause_from_missing_frames(robot, clip):
+    stream = MotionStream(robot, track_freshness=True)
+    try:
+        assert stream.reference_status(WALL0) == "no_frames"
+        _append(stream, clip, 0, WALL0, MONO0, paused=True)
+        assert stream.reference_status(WALL0) == "paused"
+        assert stream.reference_status(WALL0 + TIMEOUT_NS) == "stale"
+        _append(stream, clip, 1, WALL0 + DT_NS, MONO0 + DT_NS, first_frame=True)
+        assert stream.reference_status(WALL0 + DT_NS) == "buffering"
+    finally:
+        stream.close()
+
+
+def test_operator_log_suppresses_periodic_frames_and_explains_x_pause(capsys):
+    from irmv_teleop.sdk_producer import _operator_log
+
+    _operator_log({"event": "state_fresh"})
+    _operator_log({"event": "target"})
+    assert capsys.readouterr().err == ""
+    _operator_log(
+        {
+            "event": "stream_paused",
+            "reason": "reference_timeout",
+            "reference_status": "paused",
+            "last_sequence": 0,
+        }
+    )
+    assert "Press X on the PICO controller" in capsys.readouterr().err
+    _operator_log({"event": "streaming", "sequence": 1})
+    assert "SDK takeover is separate" in capsys.readouterr().err
+
+
 def test_fresh_sample_requires_a_bracketed_window(robot, clip):
     stream = MotionStream(robot, track_freshness=True)
     try:
@@ -103,9 +135,7 @@ def test_fresh_sample_requires_a_bracketed_window(robot, clip):
         stream.close()
 
 
-def test_fresh_sample_returns_twelve_real_frames_from_a_bracketed_window(
-    robot, clip
-):
+def test_fresh_sample_returns_twelve_real_frames_from_a_bracketed_window(robot, clip):
     stream = MotionStream(robot, track_freshness=True)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
@@ -252,7 +282,9 @@ def test_reset_reference_counter_needs_a_fresh_bracketed_segment(robot, clip):
             first_frame=True,
         )
         assert stream.reference_generation == 1
-        generation, sample = stream.fresh_sample(wall1 + 280_000_000, mono1 + 10_000_000)
+        generation, sample = stream.fresh_sample(
+            wall1 + 280_000_000, mono1 + 10_000_000
+        )
         assert (generation, sample) == (1, None)
         for k in range(1, 14):
             _append(
@@ -343,9 +375,7 @@ def test_legacy_stream_keeps_paused_hold_frames(robot, clip):
         with pytest.raises(RuntimeError, match="track_freshness"):
             stream.reference_ready(WALL0 + 280_000_000, MONO0 + 280_000_000)
         with pytest.raises(RuntimeError, match="track_freshness"):
-            with stream.reference_guard(
-                0, WALL0 + 280_000_000, MONO0 + 280_000_000
-            ):
+            with stream.reference_guard(0, WALL0 + 280_000_000, MONO0 + 280_000_000):
                 pass
     finally:
         stream.close()
@@ -367,9 +397,10 @@ def test_strict_ingest_rejects_absent_seq_without_extending_freshness(robot, cli
             )
         assert stream.reference_generation == 0
         # An absent counter must not move the monotonic freshness deadline.
-        assert stream.fresh_sample(
-            WALL0 + 280_000_000, last_mono + TIMEOUT_NS
-        ) == (1, None)
+        assert stream.fresh_sample(WALL0 + 280_000_000, last_mono + TIMEOUT_NS) == (
+            1,
+            None,
+        )
     finally:
         stream.close()
 
@@ -421,9 +452,10 @@ def test_strict_ingest_drops_stale_queued_publication(robot, clip):
         assert stream.reference_generation == 0
         assert stream.latest_timestamp_ns == WALL0 + 13 * DT_NS
         # The stale queued packet did not move the freshness deadline.
-        assert stream.fresh_sample(
-            WALL0 + 280_000_000, last_mono + TIMEOUT_NS
-        ) == (1, None)
+        assert stream.fresh_sample(WALL0 + 280_000_000, last_mono + TIMEOUT_NS) == (
+            1,
+            None,
+        )
     finally:
         stream.close()
 
@@ -546,9 +578,10 @@ def test_retirement_cutoff_rejects_queued_publication(robot, clip, first_frame):
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         last_mono = MONO0 + 13 * DT_NS
-        assert stream.fresh_sample(
-            WALL0 + 600_000_000, last_mono + TIMEOUT_NS
-        ) == (1, None)
+        assert stream.fresh_sample(WALL0 + 600_000_000, last_mono + TIMEOUT_NS) == (
+            1,
+            None,
+        )
         # This frame is newer than the last accepted publication and is still
         # within the wire age limit, but predates the retirement boundary.
         _append(
@@ -678,9 +711,7 @@ class _FixedTerm:
 
 def test_target_matches_the_checked_in_golden_onnx_contract(robot):
     golden = np.load(POLICY.with_suffix(".check.npz"))
-    io = _RecordingIO(
-        state=SimpleNamespace(qpos=np.zeros(32), qvel=np.zeros(31))
-    )
+    io = _RecordingIO(state=SimpleNamespace(qpos=np.zeros(32), qvel=np.zeros(31)))
     policy = object.__new__(TrackingPolicy)
     policy.robot = robot
     policy.io = io

@@ -451,9 +451,7 @@ def _assert_adopted(
         for record in adopted:
             sequence = int(record["target"].get("command_seq", 0))
             by_sequence.setdefault(sequence, record)
-        matching = [
-            sequence for sequence in sorted(by_sequence) if sequence in feed
-        ]
+        matching = [sequence for sequence in sorted(by_sequence) if sequence in feed]
         if len(matching) >= minimum:
             break
         time.sleep(0.05)
@@ -643,6 +641,8 @@ class Deployment:
                 "-m",
                 "irmv_teleop.cli",
                 "sdk-producer",
+                "--log-format",
+                "json",
                 "--connect",
                 self.reference_connect,
                 "--domain",
@@ -760,8 +760,7 @@ def test_external_feed_loss_and_recovery_end_to_end(tmp_path, sdk, domain):
             summary["producer_id"] = producer_id
             targets = _wait_feed(observer, producer_id, minimum=2, timeout_s=20.0)
             assert len({int(sample.sequence) for sample in targets}) >= 2, (
-                "the producer did not publish the feed: "
-                + _tail(producer.text())
+                "the producer did not publish the feed: " + _tail(producer.text())
             )
             feed = _feed_map(observer.targets(producer_id=producer_id))
             assert feed
@@ -821,9 +820,7 @@ def test_external_feed_loss_and_recovery_end_to_end(tmp_path, sdk, domain):
             summary["pause_reason"] = pause.get("reason")
             assert producer.alive() and dep.app.alive() and dep.runtime.alive()
 
-            stop_line, stop_ns, _ = _wait_runtime_timeout(
-                dep.runtime, runtime_lines, 8
-            )
+            stop_line, stop_ns, _ = _wait_runtime_timeout(dep.runtime, runtime_lines, 8)
             summary["stop_line"] = stop_line
 
             # Nothing was published after the loss event, even if a frame sent
@@ -903,8 +900,7 @@ def test_external_feed_loss_and_recovery_end_to_end(tmp_path, sdk, domain):
             dep.app.send("initialize")
             text = _wait_more(dep.app, READY, ready_count, 25)
             assert _count(text, READY) > ready_count, (
-                "the application never returned to a NEW Ready line: "
-                + _tail(text)
+                "the application never returned to a NEW Ready line: " + _tail(text)
             )
             # The feed exists now; the second key must select a sample that is
             # at least as new as the newest one visible at the press, not

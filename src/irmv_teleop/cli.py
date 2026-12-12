@@ -57,6 +57,12 @@ def main():
         ),
     )
     p.add_argument("--seconds", type=float, default=0)
+    p.add_argument(
+        "--log-format",
+        choices=["human", "json"],
+        default="human",
+        help="Show operator status changes (default) or verbose JSON evidence",
+    )
     p = sub.add_parser("calibrate-pico")
     p.add_argument(
         "--height", type=float, required=True, help="Operator measured height, meters"

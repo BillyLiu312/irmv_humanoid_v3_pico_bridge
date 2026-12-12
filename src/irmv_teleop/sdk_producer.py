@@ -125,12 +125,8 @@ class JointLayout:
             )
         policy_index = {name: index for index, name in enumerate(policy)}
         sdk_index = {name: index for index, name in enumerate(sdk)}
-        policy_to_sdk = np.asarray(
-            [sdk_index[name] for name in policy], dtype=np.int64
-        )
-        sdk_to_policy = np.asarray(
-            [policy_index[name] for name in sdk], dtype=np.int64
-        )
+        policy_to_sdk = np.asarray([sdk_index[name] for name in policy], dtype=np.int64)
+        sdk_to_policy = np.asarray([policy_index[name] for name in sdk], dtype=np.int64)
         encoded = json.dumps(
             list(sdk), separators=(",", ":"), ensure_ascii=False
         ).encode("utf-8")
@@ -211,7 +207,9 @@ def robot_feedback(state, layout: JointLayout):
     feedback = state.feedback
     count = int(feedback.count)
     q_sdk = np.asarray([joint.q for joint in feedback.joints[:count]], dtype=np.float64)
-    dq_sdk = np.asarray([joint.dq for joint in feedback.joints[:count]], dtype=np.float64)
+    dq_sdk = np.asarray(
+        [joint.dq for joint in feedback.joints[:count]], dtype=np.float64
+    )
     imu = feedback.imu
     quat = _rpy_to_wxyz(imu.orientation_rpy)
     omega = np.asarray(imu.angular_velocity, dtype=np.float64)
@@ -370,6 +368,7 @@ class Producer:
         self.next_state_evidence_ns = 0
         self.streamed = False
         self._pause_reason = None
+        self._pause_reference_status = None
         self.last_pause_reason = None
         self.interrupted = False
         self.stats = {
@@ -404,9 +403,19 @@ class Producer:
         return record
 
     def _mark_paused(self, reason, now_mono, **fields):
-        if reason == self._pause_reason:
+        reference_status = None
+        if reason == "reference_timeout":
+            status = getattr(self.reference, "reference_status", None)
+            if status is not None:
+                reference_status = status(self.clock.wall_ns())
+                fields["reference_status"] = reference_status
+        if (reason, reference_status) == (
+            self._pause_reason,
+            self._pause_reference_status,
+        ):
             return
         self._pause_reason = reason
+        self._pause_reference_status = reference_status
         self.last_pause_reason = reason
         self._emit(
             "stream_paused",
@@ -438,6 +447,7 @@ class Producer:
             )
         self.streamed = True
         self._pause_reason = None
+        self._pause_reference_status = None
 
     # -- state ---------------------------------------------------------------
 
@@ -471,14 +481,9 @@ class Producer:
         # Only a valid feedback snapshot advances the freshness clock.
         self.state_mono = now_mono if valid else 0
 
-        if (
-            self.next_state_evidence_ns == 0
-            or now_mono >= self.next_state_evidence_ns
-        ):
+        if self.next_state_evidence_ns == 0 or now_mono >= self.next_state_evidence_ns:
             self.next_state_evidence_ns = now_mono + STATE_EVIDENCE_PERIOD_NS
-            execution_state = _enum_value(
-                getattr(state, "execution_state", 0)
-            )
+            execution_state = _enum_value(getattr(state, "execution_state", 0))
             stop_reason = _enum_value(getattr(state, "stop_reason", 0))
             self._emit(
                 "state_fresh" if valid else "state_invalid",
@@ -519,9 +524,7 @@ class Producer:
 
     def _poll_reference(self, now_mono, now_wall):
         try:
-            generation, fresh = self.reference.reference_ready(
-                now_wall, now_mono
-            )
+            generation, fresh = self.reference.reference_ready(now_wall, now_mono)
         except Exception as exc:
             self.stats["read_failures"] += 1
             self.reference_ready = False
@@ -556,9 +559,7 @@ class Producer:
             )
         except Exception as exc:
             self.stats["read_failures"] += 1
-            self._mark_paused(
-                "reference_read_failed", now_mono, detail=str(exc)
-            )
+            self._mark_paused("reference_read_failed", now_mono, detail=str(exc))
             return False, self.reference_generation
         generation = int(generation)
         self.reference_generation = generation
@@ -603,7 +604,10 @@ class Producer:
             return False, "no_state"
         if not self.state_valid:
             return False, "feedback_invalid"
-        if self.state_mono == 0 or now_mono - self.state_mono > self.feedback_timeout_ns:
+        if (
+            self.state_mono == 0
+            or now_mono - self.state_mono > self.feedback_timeout_ns
+        ):
             return False, "feedback_timeout"
         if self.state_runtime == bytes(16):
             return False, "runtime_invalid"
@@ -775,7 +779,42 @@ class Producer:
         }
 
 
-def run_sdk_producer(robot, *, connect: str, domain: int, layout, seconds=0.0) -> dict:
+def _operator_log(record):
+    event = record["event"]
+    if event == "streaming":
+        state = "STREAMING"
+        hint = f"Sending DDS targets from seq={record['sequence']}; SDK takeover is separate."
+    elif event == "stream_paused":
+        state = "NOT STREAMING"
+        reason = record["reason"]
+        if reason == "reference_timeout":
+            hint = {
+                "no_frames": "No reference frames. Check the PICO publisher terminal.",
+                "stale": "Reference frames stopped. Check PICO body tracking and publisher.",
+                "paused": "Publisher is paused. Press X on the PICO controller to stream.",
+                "buffering": "Receiving reference frames; waiting for the policy window.",
+            }.get(record.get("reference_status"), "No usable reference window.")
+        else:
+            hint = {
+                "no_state": "No SDK state. Check runtime, DDS domain and interface.",
+                "feedback_timeout": "SDK state stopped arriving.",
+                "feedback_invalid": "SDK feedback is not usable.",
+                "reference_gap": "Reference stream changed or dropped frames; waiting for a fresh window.",
+            }.get(reason, reason)
+        if record.get("detail"):
+            hint = f"{hint} {record['detail']}"
+        hint = f"{hint} ({reason}; last target={record['last_sequence']})"
+    elif event.endswith("_failed"):
+        state = "ERROR"
+        hint = f"{event}: {record.get('detail', '')}"
+    else:
+        return
+    print(f"[SDK producer] {state} — {hint}", file=sys.stderr, flush=True)
+
+
+def run_sdk_producer(
+    robot, *, connect: str, domain: int, layout, seconds=0.0, log_format="human"
+) -> dict:
     from pathlib import Path
 
     from .motion import MotionStream
@@ -787,7 +826,13 @@ def run_sdk_producer(robot, *, connect: str, domain: int, layout, seconds=0.0) -
     reference = MotionStream(robot, connect=connect, track_freshness=True)
     try:
         transport = DdsTransport(domain)
-        producer = Producer(robot, mapping, transport, reference)
+        producer = Producer(
+            robot,
+            mapping,
+            transport,
+            reference,
+            logger=_operator_log if log_format == "human" else None,
+        )
         return producer.run(seconds=seconds)
     finally:
         reference.close()
