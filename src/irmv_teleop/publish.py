@@ -26,12 +26,12 @@ def calibrate_pico(robot, *, height, output=None, samples=60, timeout=30):
     frames = []
     deadline = time.monotonic() + timeout
     print(
-        "Stand upright with straight legs, arms down, forearms pointing forward (IRMV zero pose); collecting calibration.",
+        "Stand upright with straight legs and both arms hanging straight down; collecting calibration.",
         flush=True,
     )
     try:
         while len(frames) < samples and time.monotonic() < deadline:
-            frame = device.read()
+            frame = device.read(fresh_only=True)
             if frame is not None:
                 frames.append(frame)
             time.sleep(0.02)
@@ -136,6 +136,7 @@ def publish(
     try:
         while seconds <= 0 or time.perf_counter() - begin < seconds:
             t0 = time.perf_counter()
+            preview_qpos = None
             buttons = {n: False for n in "ABXY"}
             if source == "replay":
                 f = int((time.perf_counter() - begin + start) / 0.02)
@@ -176,6 +177,12 @@ def publish(
                         payload = dict(last)
                         payload["motion_first_frame"] = False
                     payload["paused"] = True
+                    if view is not None:
+                        preview_qpos = (
+                            retarget.step(human)
+                            if last is not None
+                            else payload["qpos"]
+                        )
                 else:
                     payload = retarget.payload(human, seq=seq, received_ns=received)
                 # Keep xy/yaw continuous after unpause; retain original vertical motion.
@@ -221,13 +228,22 @@ def publish(
             )
             socket.send_json(payload)
             if view is not None:
-                reference_io.reset(np.asarray(payload["qpos"]))
+                reference_io.reset(
+                    np.asarray(
+                        payload["qpos"] if preview_qpos is None else preview_qpos
+                    )
+                )
                 view.sync()
             last = payload
             seq += 1
             times.append((time.perf_counter() - t0) * 1000)
             if source == "pico":
-                capture.write(json.dumps(payload) + "\n")
+                row = (
+                    payload
+                    if preview_qpos is None
+                    else dict(payload, preview_qpos=np.asarray(preview_qpos).tolist())
+                )
+                capture.write(json.dumps(row) + "\n")
             deadline += 1 / hz
             time.sleep(max(0, deadline - time.perf_counter()))
     except KeyboardInterrupt:

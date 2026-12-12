@@ -37,7 +37,7 @@ uv run --frozen irmv-teleop publish --source pico --hz 50 --viewer --port 8081
 uv run --frozen irmv-teleop sim --viewer --port 8080
 ```
 
-Use the operator's measured height. Calibration requires standing still with straight legs, upper arms down and forearms forward, corresponding to the IRMV zero-joint pose. X toggles the reference stream; A initializes the virtual robot; A+B starts the policy; B freezes this sandbox. For a remote publisher add `--connect tcp://<publisher-ip>:28701 --controller-connect tcp://<publisher-ip>:5592` to the simulator. The fixed rubber hands have no trigger-controlled DOF.
+Use the operator's measured height. Recalibrate with straight legs and both arms hanging straight down. The 8081 preview follows live tracking even while the reference stream is paused. X toggles the stream; A initializes the virtual robot; A+B starts the policy; B freezes this sandbox. For a remote publisher add `--connect tcp://<publisher-ip>:28701 --controller-connect tcp://<publisher-ip>:5592` to the simulator. The fixed rubber hands have no trigger-controlled DOF.
 
 The synthetic input derives human body targets from robot FK and is a numerical self-consistency test, not a human teleoperation validation. Synthetic calibration is rejected in live Pico mode. Live calibration uses height scaling and per-body offsets; human tracking and contact feasibility still require verification. IK has no contact/dynamics constraints.
 

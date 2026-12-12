@@ -57,10 +57,13 @@ XROBOT_NAMES = [
 ]
 
 
-def calibration_pose(robot):
-    """Straight legs, zero joints. Put actual collision soles on the floor."""
+def calibration_pose(robot, *, arms_down=False):
+    """Place the calibration stance on the floor."""
     q = robot.default_qpos.copy()
     q[7:] = 0
+    if arms_down:
+        for side in ("left", "right"):
+            q[7 + robot.names.index(f"{side}_elbow_joint")] = np.pi / 2
     d = mujoco.MjData(robot.model)
     d.qpos[:] = q
     mujoco.mj_forward(robot.model, d)
@@ -121,9 +124,15 @@ def make_calibration(
     missing = set(CORRESPONDENCE.values()) - human_frame.keys()
     if missing:
         raise ValueError(f"XRobot frame missing body points: {sorted(missing)}")
-    qpos, robot_height = calibration_pose(robot)
-    source_R = Rotation.from_quat(human_frame["Pelvis"][1], scalar_first=True)
-    heading = float(np.arctan2(source_R.as_matrix()[1, 0], source_R.as_matrix()[0, 0]))
+    qpos, robot_height = calibration_pose(robot, arms_down=not synthetic)
+    left = np.asarray(human_frame["Left_Hip"][0])
+    right = np.asarray(human_frame["Right_Hip"][0])
+    lateral = (left - right)[:2]
+    if not np.linalg.norm(lateral) >= 0.03:
+        raise ValueError(
+            "Calibration requires distinct left/right hips in the horizontal plane"
+        )
+    heading = float(np.arctan2(-lateral[0], lateral[1]))
     origin = np.asarray(human_frame["Pelvis"][0])[:2]
     human = aligned_human(human_frame, origin, heading)
     target = robot_as_human(robot, qpos)
@@ -196,8 +205,43 @@ class Retargeter:
         ROBOT_XML_DICT["irmv"] = SCENE
         IK_CONFIG_DICT.setdefault("xrobot", {})["irmv"] = calibration_path
         self.gmr = GeneralMotionRetargeting("xrobot", "irmv", verbose=False)
+        self.foot_meshes = []
+        if not self.meta["synthetic"]:
+            self._configure_live_geometry()
         self.gmr.configuration.update(np.asarray(self.meta["robot_qpos"]))
         self.data = mujoco.MjData(robot.model)
+
+    def _configure_live_geometry(self):
+        # Separate the shared world-Z translation from calibrated body offsets.
+        target = robot_as_human(self.robot, self.meta["robot_qpos"])
+        vertical = np.zeros(3)
+        pelvis = Rotation.from_quat(target["Pelvis"][1], scalar_first=True)
+        vertical[2] = pelvis.apply(self.gmr.pos_offsets1["Pelvis"])[2]
+        for offsets in (self.gmr.pos_offsets1, self.gmr.pos_offsets2):
+            for name, offset in offsets.items():
+                rotation = Rotation.from_quat(target[name][1], scalar_first=True)
+                offset -= rotation.inv().apply(vertical)
+        self.gmr.set_ground_offset(-vertical[2])
+
+        model = self.robot.model
+        feet = {
+            model.body(f"{side}_ankle_{axis}_link").id
+            for side in ("left", "right")
+            for axis in ("pitch", "roll")
+        }
+        for geom in range(model.ngeom):
+            if (
+                model.geom_bodyid[geom] in feet
+                and model.geom_contype[geom]
+                and model.geom_type[geom] == mujoco.mjtGeom.mjGEOM_MESH
+            ):
+                mesh = model.geom_dataid[geom]
+                start = model.mesh_vertadr[mesh]
+                self.foot_meshes.append(
+                    (geom, model.mesh_vert[start : start + model.mesh_vertnum[mesh]])
+                )
+        if not self.foot_meshes:
+            raise ValueError("Live Pico retargeting requires foot collision meshes")
 
     def step(self, human_frame):
         human = aligned_human(
@@ -210,6 +254,15 @@ class Retargeter:
             qpos[7:] > self.robot.limits[:, 1] + 0.005
         ):
             raise ValueError("Retarget result violates IRMV joint limits")
+        if self.foot_meshes:
+            self.data.qpos[:] = qpos
+            mujoco.mj_kinematics(self.robot.model, self.data)
+            lowest = min(
+                np.min(vertices @ self.data.geom_xmat[g].reshape(3, 3)[2])
+                + self.data.geom_xpos[g, 2]
+                for g, vertices in self.foot_meshes
+            )
+            qpos[2] += max(0.0, 0.002 - lowest)
         return qpos
 
     def payload(self, human_frame, *, seq, received_ns=None):
@@ -246,8 +299,10 @@ class PicoInput:
         self.sdk = sdk
         self.sdk.init()
         self.coord = Rotation.from_matrix([[1, 0, 0], [0, 0, -1], [0, 1, 0]])
+        self._body_key = None
+        self._body_updated = 0.0
 
-    def read(self):
+    def read(self, *, fresh_only=False):
         if not self.sdk.is_body_data_available():
             return None
         raw = np.asarray(self.sdk.get_body_joints_pose(), dtype=np.float64)
@@ -255,6 +310,15 @@ class PicoInput:
             raise ValueError("Expected finite XRoboToolkit body data [24,7]")
         if np.any(np.linalg.norm(raw[:, 3:7], axis=-1) < 0.5):
             raise ValueError("Invalid XRoboToolkit orientation")
+        timestamp = getattr(self.sdk, "get_body_timestamp_ns", None)
+        stamp = timestamp() if timestamp is not None else 0
+        key = stamp if stamp > 0 else raw.tobytes()
+        now = time.monotonic()
+        if key != self._body_key:
+            self._body_key = key
+            self._body_updated = now
+        elif fresh_only or now - self._body_updated > 0.5:
+            return None
         positions = self.coord.apply(raw[:, :3])
         quats = (self.coord * Rotation.from_quat(raw[:, 3:])).as_quat(scalar_first=True)
         return {

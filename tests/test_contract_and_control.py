@@ -35,7 +35,9 @@ def test_exported_numerical_sample(robot):
     np.testing.assert_allclose(output, sample["action"], atol=2e-4, rtol=1e-4)
 
 
-@pytest.mark.parametrize("key", ["robot_urdf_sha256", "robot_mjcf_sha256", "resolved_parameters_sha256"])
+@pytest.mark.parametrize(
+    "key", ["robot_urdf_sha256", "robot_mjcf_sha256", "resolved_parameters_sha256"]
+)
 def test_rejects_robot_assets_mismatched_with_policy(robot, monkeypatch, key):
     monkeypatch.setitem(CONFIG, key, "0" * 64)
     with pytest.raises(ValueError, match="policy embodiment"):
@@ -148,7 +150,9 @@ def test_description_names_and_positive_wrist_rotations(robot):
 
     assert robot.root_body == "pelvis"
     assert robot.names[0] == "waist_yaw_joint"
-    assert len(robot.names) == 25 and all(name.endswith("_joint") for name in robot.names)
+    assert len(robot.names) == 25 and all(
+        name.endswith("_joint") for name in robot.names
+    )
     expected = {
         "left_wrist_roll_joint": np.array([1.0, 0.0, 0.0]),
         "right_wrist_roll_joint": np.array([1.0, 0.0, 0.0]),
@@ -165,14 +169,18 @@ def test_description_names_and_positive_wrist_rotations(robot):
         data.qpos[robot.model.jnt_qposadr[joint]] = 0.1
         mujoco.mj_kinematics(robot.model, data)
         delta = before.T @ data.xmat[body].reshape(3, 3)
-        np.testing.assert_allclose(Rotation.from_matrix(delta).as_rotvec(), 0.1 * axis, atol=1e-10)
+        np.testing.assert_allclose(
+            Rotation.from_matrix(delta).as_rotvec(), 0.1 * axis, atol=1e-10
+        )
 
 
 @pytest.mark.parametrize("identity", [None, "0" * 64])
 def test_calibration_rejects_legacy_or_different_robot(robot, tmp_path, identity):
     q, height = calibration_pose(robot)
     path = tmp_path / "calibration.json"
-    cfg = make_calibration(robot, robot_as_human(robot, q), height, path, synthetic=True)
+    cfg = make_calibration(
+        robot, robot_as_human(robot, q), height, path, synthetic=True
+    )
     if identity is None:
         cfg["irmv_calibration"].pop("robot_model_sha256")
     else:
@@ -180,6 +188,22 @@ def test_calibration_rejects_legacy_or_different_robot(robot, tmp_path, identity
     path.write_text(json.dumps(cfg))
     with pytest.raises(ValueError, match="different robot revision"):
         Retargeter(robot, path, allow_synthetic=True)
+
+
+def test_live_calibration_uses_hip_heading_and_arms_down(robot, tmp_path):
+    from scipy.spatial.transform import Rotation
+
+    q, height = calibration_pose(robot, arms_down=True)
+    for side in ("left", "right"):
+        assert q[7 + robot.names.index(f"{side}_elbow_joint")] == np.pi / 2
+    human = robot_as_human(robot, q)
+    yaw = Rotation.from_euler("z", 0.6)
+    for v in human.values():
+        v[0] = yaw.apply(v[0] - np.array([0, 0, 1.5])).tolist()
+    path = tmp_path / "live.json"
+    cfg = make_calibration(robot, human, height, path)
+    assert cfg["irmv_calibration"]["source_heading_rad"] == pytest.approx(0.6)
+    np.testing.assert_allclose(Retargeter(robot, path).step(human), q, atol=0.003)
 
 
 def test_local_pico_adapter_matches_upstream_transform():
@@ -199,10 +223,17 @@ def test_local_pico_adapter_matches_upstream_transform():
 
     pico = object.__new__(PicoInput)
     pico.sdk = SDK()
+    pico._body_key = None
+    pico._body_updated = 0.0
     pico.coord = Rotation.from_matrix([[1, 0, 0], [0, 0, -1], [0, 1, 0]])
     out = pico.read()
     np.testing.assert_allclose(out["Pelvis"][0], [0.1, -0.3, 0.2])
     np.testing.assert_allclose(out["Pelvis"][1], [np.sqrt(0.5), np.sqrt(0.5), 0, 0])
+    assert pico.read(fresh_only=True) is None
+    pico._body_updated -= 1.0
+    assert pico.read() is None
+    raw[0, 0] += 0.1
+    assert pico.read(fresh_only=True) is not None
 
 
 def test_shipped_sdk_layout_matches_the_frozen_policy(robot):
