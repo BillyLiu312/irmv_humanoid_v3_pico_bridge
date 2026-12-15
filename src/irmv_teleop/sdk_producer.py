@@ -1,6 +1,6 @@
-"""SDK external producer: reference + policy -> asynchronous target feed.
+"""SDK external producer for policy tracking or a stationary policy reference.
 
-The producer is an unarmed source. It reads the runtime's ``RobotState``,
+The policy producer is an unarmed source. It reads the runtime's ``RobotState``,
 validates the live runtime/layout/feedback and the PICO reference window, runs
 the frozen policy at the existing host cadence and publishes an
 ``ExternalTarget`` whenever both inputs are ready. It never prepares a first
@@ -21,6 +21,7 @@ import math
 import os
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -585,6 +586,12 @@ class Producer:
         elif (
             self.reference_sample_generation != self.policy_generation
             or self.state_runtime != self.policy_runtime
+            # While Ready, the SDK has not applied our previous actions.
+            # Offer a fresh first action until this producer owns tracking.
+            or (
+                isinstance(self.reference, StandReference)
+                and _id_bytes(state.producer_id) != self.process_id
+            )
         ):
             self.policy.reset(sample)
             self.policy_generation = self.reference_sample_generation
@@ -836,3 +843,73 @@ def run_sdk_producer(
         return producer.run(seconds=seconds)
     finally:
         reference.close()
+
+
+class StandReference:
+    """Repeat the SDK initialization pose across all 12 teleop reference frames."""
+
+    reference_generation = 1
+
+    def __init__(self, robot, target_position):
+        from .motion import MotionData
+
+        def window(values):
+            return np.repeat(np.asarray(values, dtype=np.float32)[None, None], 12, axis=1)
+
+        if not isinstance(target_position, dict) or set(target_position) != set(robot.names):
+            raise ValueError("SDK initialization target must cover exactly the policy joints")
+        target = np.array([target_position[name] for name in robot.names], dtype=np.float64)
+        if target.shape != robot.q0.shape or not np.isfinite(target).all():
+            raise ValueError("SDK initialization requires one finite angle per joint")
+        # Keep the trained observation and action offsets independent of the reference.
+        qpos = robot.default_qpos.copy()
+        qpos[7:] = target
+        positions, orientations = robot.fk(qpos)
+        self.sample = MotionData(
+            joint_pos=window(target),
+            joint_vel=window(np.zeros_like(target)),
+            body_pos_w=window(positions),
+            body_quat_w=window(orientations),
+            body_lin_vel_w=window(np.zeros_like(positions)),
+            body_ang_vel_w=window(np.zeros_like(positions)),
+            timestamps_ns=(np.arange(12) * TARGET_PERIOD_US * 1000)[None],
+        )
+
+    def reference_ready(self, now_ns, monotonic_ns):
+        return self.reference_generation, True
+
+    def fresh_sample(self, now_ns, monotonic_ns):
+        return self.reference_generation, self.sample
+
+    def reference_guard(self, generation, now_ns, monotonic_ns):
+        return nullcontext(generation == self.reference_generation)
+
+
+def run_sdk_stand(*, config, domain=None, seconds=0.0, log_format="human"):
+    from .robot import Robot
+
+    run = json.loads(config.read_text())
+    instance_path = config.parent / run["robot_instance"]
+    instance = json.loads(instance_path.read_text())
+    model = json.loads((instance_path.parent / instance["robot_model"]).read_text())
+    names = [joint["name"] for joint in model["joints"]]
+    robot = Robot()
+    layout = JointLayout.from_names(names, robot.names)
+    if run["application"]["supervision"]["target_period_us"] != TARGET_PERIOD_US:
+        raise ValueError("The teleop policy requires a 20 ms target period")
+    reference = StandReference(robot, run["application"]["initialization"]["target_position"])
+    dds = run["dds"]
+    if dds["interface"] == "lo":
+        os.environ.setdefault(
+            "CYCLONEDDS_URI",
+            '<CycloneDDS><Domain id="any"><General><Interfaces>'
+            '<NetworkInterface name="lo"/></Interfaces></General></Domain></CycloneDDS>',
+        )
+    producer = Producer(
+        robot=robot,
+        layout=layout,
+        transport=DdsTransport(dds["domain"] if domain is None else domain),
+        reference=reference,
+        logger=_operator_log if log_format == "human" else None,
+    )
+    return {**producer.run(seconds), "mode": "sdk_stand_policy"}

@@ -51,9 +51,9 @@ def make_state(
     count=None,
     stamp_us=None,
 ):
-    q_sdk = np.zeros(len(SDK)) if q_sdk is None else np.asarray(q_sdk, float)
-    dq_sdk = np.zeros(len(SDK)) if dq_sdk is None else np.asarray(dq_sdk, float)
-    count = len(SDK) if count is None else count
+    q_sdk = np.zeros(len(layout.sdk_names)) if q_sdk is None else np.asarray(q_sdk, float)
+    dq_sdk = np.zeros(len(layout.sdk_names)) if dq_sdk is None else np.asarray(dq_sdk, float)
+    count = len(layout.sdk_names) if count is None else count
     joints = [
         SimpleNamespace(
             valid=joint_valid,
@@ -61,7 +61,7 @@ def make_state(
             q=float(q_sdk[i]) if i < len(q_sdk) else 0.0,
             dq=float(dq_sdk[i]) if i < len(dq_sdk) else 0.0,
         )
-        for i in range(len(SDK))
+        for i in range(len(layout.sdk_names))
     ]
     return SimpleNamespace(
         protocol_version=4,
@@ -675,3 +675,59 @@ def test_dds_transport_builds_the_external_target_wire_shape(layout, monkeypatch
     assert len(frame.joints.q) == 64 and len(frame.joints.kd) == 64
     assert frame.joints.q[:4] == [1.0, 2.0, 3.0, 0.0]
     assert frame.joints.kp[:4] == [4.0, 5.0, 6.0, 0.0]
+
+
+def test_sdk_stand_uses_sdk_init_reference_and_publishes_policy_output():
+    from irmv_teleop import sdk_producer
+    from irmv_teleop.robot import Robot
+    from irmv_teleop.policy import TrackingPolicy
+
+    robot = Robot()
+    names = robot.names[::-1]
+    layout = JointLayout.from_names(names, robot.names)
+    clock, transport = FakeClock(), FakeTransport()
+    measured = robot.q0 + 0.01
+    transport.states.append(make_state(layout, 10, measured[::-1]))
+    trained = robot.q0.copy()
+    target = trained + np.linspace(-0.04, 0.04, len(names))
+    reference = sdk_producer.StandReference(robot, dict(zip(names, target[::-1])))
+    np.testing.assert_array_equal(robot.q0, trained)
+    np.testing.assert_array_equal(robot.default_qpos[7:], trained)
+    positions, _ = robot.fk(np.r_[robot.default_qpos[:7], target])
+    np.testing.assert_array_equal(reference.sample.body_pos_w[0, 0], positions.astype(np.float32))
+    producer = Producer(robot, layout, transport, reference, clock=clock)
+    producer.step()
+    assert isinstance(producer.policy, TrackingPolicy)
+    assert len(transport.targets) == 1
+    first = transport.targets[0]
+    np.testing.assert_allclose(producer.policy.sp.joint_pos, measured)
+    np.testing.assert_array_equal(
+        producer.policy.last_feeds["ref_joint_pos"].reshape(12, 25),
+        np.tile(target.astype(np.float32), (12, 1)),
+    )
+    expected = robot.q0 + robot.scale * producer.policy.previous_action
+    np.testing.assert_allclose(first.q, expected[::-1])
+    assert not np.allclose(first.q, robot.q0[::-1])
+    np.testing.assert_array_equal(first.kp, robot.kp[::-1])
+    np.testing.assert_array_equal(first.kd, robot.kd[::-1])
+    np.testing.assert_array_equal(first.dq, np.zeros(25))
+    np.testing.assert_array_equal(first.tau_ff, np.zeros(25))
+    clock.advance(20_000_000)
+    transport.states.append(make_state(layout, 11, measured[::-1]))
+    producer.step()
+    np.testing.assert_allclose(transport.targets[-1].q, first.q)
+    clock.advance(20_000_000)
+    owned = make_state(layout, 12, robot.q0[::-1], execution_state=3)
+    owned.producer_id = producer.process_id
+    transport.states.append(owned)
+    previous_action = producer.policy.previous_action.copy()
+    producer.step()
+    assert transport.targets[-1].source_state_seq == 12
+    np.testing.assert_allclose(
+        producer.policy.last_feeds["proprio"].reshape(10, 81)[-1, 56:], previous_action
+    )
+    assert not np.allclose(first.q, transport.targets[-1].q)
+    clock.advance(101_000_000)
+    producer.step()
+    assert len(transport.targets) == 3
+    assert producer.last_pause_reason == "feedback_timeout"

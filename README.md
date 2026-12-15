@@ -50,3 +50,48 @@ uv run --frozen python scripts/validate.py --video
 Results: `reports/validation.json`. Preview: `reports/walk_preview.mp4`. Checks cover the ONNX golden sample, history/action feedback, timestamp slicing, torque saturation, malformed input, disconnect hold, synthetic IK, short unassisted MuJoCo rollouts, actual TCP ZMQ transport and viewer HTTP. These checks do not establish live Pico or hardware readiness.
 
 `configs/project.json` pins the run and upstream revisions. `patches/` records small lazy-import changes to upstream dependencies. `artifacts/` holds frozen local assets and the floor scene; `uv.lock` pins the isolated Python environment. No motor SDK is installed or called by the simulator.
+
+## SDK teleop policy with a stationary reference
+
+Start the SDK's `config/irmv_fixed_neck/pico_teleop_sim` simulation. From the
+bridge directory, with the SDK DDS bindings [set up](README.zh-CN.md#作为-sdk-外部-producer-运行可选), run
+
+```bash
+.venv/bin/irmv-teleop sdk-stand \
+  --config ../irmv_humanoid_sdk/config/irmv_fixed_neck/pico_teleop_sim/run.json
+```
+
+The frozen teleop policy runs at 50 Hz with the SDK's `application.initialization.target_position`
+from `--config` repeated across all 12 reference frames. Joint angles are matched
+by name. The policy keeps its trained `q0` for observations and action scaling. It uses live SDK joint and IMU feedback and
+sends `q0 + action_scale * action` with policy PD gains in SDK joint order.
+The reference stays fixed, but the targets change. The pinned ONNX bundle is
+required. No PICO publisher is needed. Each pre-takeover prediction starts
+with fresh history. Once the SDK reports this producer as owner, the policy
+retains action history. Invalid or stale feedback pauses publication.
+
+The simulation profile uses domain 225. Use `--domain` for a launcher override.
+In the SDK application, press `d` for Damping, then `i` and wait for Ready.
+Once the bridge reports STREAMING, press `t` to select External. Check for
+`external=owned`. Switch back to Damping before stopping the bridge with
+Ctrl+C. For a timed feed test, add `--seconds 10`. Test in simulation first. The policy can
+command substantial joint corrections even with a stationary reference.
+
+### Packaged SDK with isolated DDS
+
+The packaged real SDK runs in the `irmv-dds` network namespace. Its loopback
+interface is separate from the host's, even on the same DDS domain. For an
+approved, supported bench test, use the **installed** configuration of the
+active SDK session. From the bridge directory, stop any previous producer and run
+
+```bash
+sudo ip netns exec irmv-dds sudo -u "$(id -un)" -- \
+  "$PWD/.venv/bin/irmv-teleop" sdk-stand --config /opt/irmv/etc/irmv/run.json
+```
+
+The inner sudo runs the bridge as your regular user. This starts publishing
+targets when feedback is valid. Check for STREAMING and a single eligible
+producer before requesting External from Ready. The SDK defaults to lowercase
+`g` when `input.bindings.start_external` is omitted. Follow the SDK's bench
+procedure for takeover and shutdown. The simulation profile uses different
+positions, limits and bindings.

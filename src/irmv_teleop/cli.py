@@ -63,6 +63,11 @@ def main():
         default="human",
         help="Show operator status changes (default) or verbose JSON evidence",
     )
+    p = sub.add_parser("sdk-stand", help="Run the teleop policy with the SDK initialization pose as reference")
+    p.add_argument("--config", type=Path, required=True, help="SDK run.json")
+    p.add_argument("--domain", type=int, help="Override the configured DDS domain")
+    p.add_argument("--seconds", type=float, default=0, help="Run until Ctrl+C by default")
+    p.add_argument("--log-format", choices=["human", "json"], default="human")
     p = sub.add_parser("calibrate-pico")
     p.add_argument(
         "--height", type=float, required=True, help="Operator measured height, meters"
@@ -74,15 +79,22 @@ def main():
     command = args.pop("command")
     if args.get("video"):
         os.environ.setdefault("MUJOCO_GL", "egl")
-    from .robot import Robot, prepare
+    if command == "sdk-stand":
+        from .sdk_producer import run_sdk_stand
 
-    if command == "prepare":
+        result = run_sdk_stand(**args)
+    elif command == "prepare":
+        from .robot import prepare
+
         result = prepare()
     elif command == "sdk-producer":
+        from .robot import Robot
         from .sdk_producer import run_sdk_producer
 
         result = run_sdk_producer(Robot(), **args)
     else:
+        from .robot import Robot
+
         robot = Robot()
         if command == "replay":
             from .runtime import replay
