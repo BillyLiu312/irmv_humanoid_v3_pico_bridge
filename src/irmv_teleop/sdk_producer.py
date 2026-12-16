@@ -885,7 +885,10 @@ class StandReference:
         return nullcontext(generation == self.reference_generation)
 
 
-def run_sdk_stand(*, config, domain=None, seconds=0.0, log_format="human"):
+def run_sdk_stand(
+    *, config, domain=None, seconds=0.0, log_format="human", policy=None
+):
+    from .policy import TrackingPolicy
     from .robot import Robot
 
     run = json.loads(config.read_text())
@@ -893,7 +896,7 @@ def run_sdk_stand(*, config, domain=None, seconds=0.0, log_format="human"):
     instance = json.loads(instance_path.read_text())
     model = json.loads((instance_path.parent / instance["robot_model"]).read_text())
     names = [joint["name"] for joint in model["joints"]]
-    robot = Robot()
+    robot = Robot(policy=policy)
     layout = JointLayout.from_names(names, robot.names)
     if run["application"]["supervision"]["target_period_us"] != TARGET_PERIOD_US:
         raise ValueError("The teleop policy requires a 20 ms target period")
@@ -910,6 +913,13 @@ def run_sdk_stand(*, config, domain=None, seconds=0.0, log_format="human"):
         layout=layout,
         transport=DdsTransport(dds["domain"] if domain is None else domain),
         reference=reference,
+        policy_factory=lambda io, sample: TrackingPolicy(
+            robot, io, sample, policy=robot.policy_path
+        ),
         logger=_operator_log if log_format == "human" else None,
     )
-    return {**producer.run(seconds), "mode": "sdk_stand_policy"}
+    return {
+        **producer.run(seconds),
+        "mode": "sdk_stand_policy",
+        "policy": str(robot.policy_path),
+    }

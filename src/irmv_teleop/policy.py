@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,13 +18,18 @@ from sim2real.rl_policy.observations.supermimic import (
 class TrackingPolicy:
     """Actual upstream supermimic observations and the unmodified trained ONNX."""
 
-    def __init__(self, robot, io, reference):
+    def __init__(self, robot, io, reference, policy=None):
         self.robot, self.io = robot, io
+        self.policy_path = (
+            POLICY if policy is None else Path(policy).expanduser().absolute()
+        )
+        if not self.policy_path.is_file():
+            raise FileNotFoundError(f"ONNX policy file not found: {self.policy_path}")
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 2
         opts.inter_op_num_threads = 1
         self.session = ort.InferenceSession(
-            str(POLICY), sess_options=opts, providers=["CPUExecutionProvider"]
+            str(self.policy_path), sess_options=opts, providers=["CPUExecutionProvider"]
         )
         expected = {
             "proprio": [810],

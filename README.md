@@ -66,9 +66,17 @@ from `--config` repeated across all 12 reference frames. Joint angles are matche
 by name. The policy keeps its trained `q0` for observations and action scaling. It uses live SDK joint and IMU feedback and
 sends `q0 + action_scale * action` with policy PD gains in SDK joint order.
 The reference stays fixed, but the targets change. The pinned ONNX bundle is
-required. No PICO publisher is needed. Each pre-takeover prediction starts
-with fresh history. Once the SDK reports this producer as owner, the policy
-retains action history. Invalid or stale feedback pauses publication.
+required by default. No PICO publisher is needed. Each pre-takeover prediction
+starts with fresh history. Once the SDK reports this producer as owner, the
+policy retains action history. Invalid or stale feedback pauses publication.
+
+To evaluate another ONNX policy with the same `proprio[810]`,
+`root_quat_hist[80]`, `ref_joint_pos[300]`, `ref_root[84]` inputs and
+`action[25]` output, pass `--policy /path/to/policy.onnx`. A same-stem `.yaml`
+beside the selected ONNX is used when present; otherwise the frozen
+`artifacts/policy/irmv_wbc.yaml` supplies the joint names and action scales.
+An explicit `--policy` skips the pinned frozen-policy digest check but still
+validates the robot assets and ONNX input/output contract.
 
 The simulation profile uses domain 225. Use `--domain` for a launcher override.
 In the SDK application, press `d` for Damping, then `i` and wait for Ready.

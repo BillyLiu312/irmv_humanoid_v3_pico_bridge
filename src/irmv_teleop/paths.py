@@ -27,9 +27,22 @@ def write_json(path: Path, value) -> None:
     )
 
 
-def require_artifacts() -> None:
+def resolve_policy(policy: Path | None = None) -> tuple[Path, Path]:
+    if policy is None:
+        return POLICY, POLICY.with_suffix(".yaml")
+    model = Path(policy).expanduser().absolute()
+    if not model.is_file():
+        raise FileNotFoundError(f"ONNX policy file not found: {model}")
+    deploy = model.with_suffix(".yaml")
+    if not deploy.is_file():
+        deploy = POLICY.with_suffix(".yaml")
+    return model, deploy
+
+
+def require_artifacts(policy: Path | None = None) -> tuple[Path, Path]:
+    model, deploy = resolve_policy(policy)
     required = [
-        SCENE, POLICY, POLICY.with_suffix(".yaml"),
+        SCENE, model, deploy,
         ROBOT / "config/resolved_parameters.json",
         ROBOT / "mjcf/irmv_humanoid_train.xml",
     ]
@@ -39,7 +52,7 @@ def require_artifacts() -> None:
             "`bash scripts/irmv_humanoid_v3_download_artifacts.sh`, "
             "or run `uv run irmv-teleop prepare` beside the original training checkout."
         )
-    if sha256(POLICY) != CONFIG["policy_sha256"]:
+    if policy is None and sha256(model) != CONFIG["policy_sha256"]:
         raise ValueError("Policy hash differs from the configured frozen training run")
     for key, path in (
         ("robot_urdf_sha256", ROBOT / "urdf/irmv_humanoid_train.urdf"),
@@ -48,3 +61,4 @@ def require_artifacts() -> None:
     ):
         if CONFIG.get(key) and sha256(path) != CONFIG[key]:
             raise ValueError(f"Robot asset differs from the configured policy embodiment: {path.name}")
+    return model, deploy

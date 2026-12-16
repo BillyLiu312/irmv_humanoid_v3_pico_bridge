@@ -44,6 +44,43 @@ def test_rejects_robot_assets_mismatched_with_policy(robot, monkeypatch, key):
         require_artifacts()
 
 
+def test_explicit_policy_uses_companion_yaml_and_skips_pinned_hash(
+    tmp_path, monkeypatch
+):
+    custom = tmp_path / "candidate.onnx"
+    custom.write_bytes(b"policy placeholder")
+    monkeypatch.setitem(CONFIG, "policy_sha256", "0" * 64)
+    with pytest.raises(ValueError, match="Policy hash"):
+        require_artifacts()
+    model, deploy = require_artifacts(custom)
+    assert model == custom.absolute()
+    assert deploy == POLICY.with_suffix(".yaml")
+    companion = tmp_path / "candidate.yaml"
+    companion.write_text(POLICY.with_suffix(".yaml").read_text())
+    model, deploy = require_artifacts(custom)
+    assert model == custom.absolute()
+    assert deploy == companion.absolute()
+    with pytest.raises(FileNotFoundError, match="ONNX policy"):
+        require_artifacts(tmp_path / "missing.onnx")
+
+
+def test_policy_argument_selects_the_onnx_file(tmp_path, robot):
+    clip = MotionClip(robot)
+    io = MuJoCoRobotIO(robot)
+    io.reset(*clip.state(0))
+    custom = tmp_path / "candidate.onnx"
+    custom.write_bytes(POLICY.read_bytes())
+    policy = TrackingPolicy(robot, io, clip.window(0), policy=custom)
+    assert policy.policy_path == custom.absolute()
+    action, target = policy.target(clip.window(0))
+    assert action.shape == (25,) and target.shape == (25,)
+    np.testing.assert_allclose(target, robot.q0 + robot.scale * action)
+    with pytest.raises(FileNotFoundError, match="candidate.onnx"):
+        TrackingPolicy(
+            robot, io, clip.window(0), policy=tmp_path / "missing" / "candidate.onnx"
+        )
+
+
 def test_upstream_observation_layout_and_action_feedback(robot):
     clip = MotionClip(robot)
     io = MuJoCoRobotIO(robot)

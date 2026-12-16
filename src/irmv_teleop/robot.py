@@ -120,14 +120,14 @@ def prepare() -> dict:
 
 
 class Robot:
-    def __init__(self):
-        require_artifacts()
+    def __init__(self, policy=None):
+        self.policy_path, deploy_path = require_artifacts(policy)
         self.resolved = json.loads(
             (ROBOT / "config/resolved_parameters.json").read_text()
         )
         # Same-sized robots can have different axes and hand mounting frames.
         self.calibration_fingerprint = sha256(ROBOT / "config/resolved_parameters.json")
-        self.deploy = yaml.safe_load(POLICY.with_suffix(".yaml").read_text())
+        self.deploy = yaml.safe_load(deploy_path.read_text())
         self.names = self.resolved["joint_names"]
         assert self.names == self.deploy["policy_joint_names"]
         p = self.resolved["parameters"]

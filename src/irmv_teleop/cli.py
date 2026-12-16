@@ -65,6 +65,11 @@ def main():
     )
     p = sub.add_parser("sdk-stand", help="Run the teleop policy with the SDK initialization pose as reference")
     p.add_argument("--config", type=Path, required=True, help="SDK run.json")
+    p.add_argument(
+        "--policy",
+        type=Path,
+        help="Override the frozen ONNX policy; use its companion .yaml when present",
+    )
     p.add_argument("--domain", type=int, help="Override the configured DDS domain")
     p.add_argument("--seconds", type=float, default=0, help="Run until Ctrl+C by default")
     p.add_argument("--log-format", choices=["human", "json"], default="human")
