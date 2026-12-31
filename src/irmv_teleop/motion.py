@@ -339,6 +339,13 @@ class MotionStream(RealtimeMotionBuffer):
         with self._reference_lock:
             return self._reference_window_ready_locked(int(now_ns), int(monotonic_ns))
 
+    def diagnostics(self):
+        with self._reference_lock:
+            return dict(reference_seq=self._last_reference_seq,
+                        publish_ns=self._last_reference_publish_ns,
+                        generation=self._reference_generation,
+                        pico_start_ns=self._pico_start_ns)
+
     @property
     def activation(self):
         # Read only under the reference lock (including the send guard).

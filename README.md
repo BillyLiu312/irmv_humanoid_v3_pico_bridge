@@ -93,6 +93,13 @@ guarantee balance. The hold expires 350 ms after the last live target.
 Repeated resets cannot extend it. On expiry publication stops and the SDK
 watchdog remains in effect. SDK takeover and shutdown remain separate controls.
 
+Compare `reports/sdk-stand-*.jsonl` with the publisher capture using
+`wall_ns` and `publish_t_ns`, or use `monotonic_ns` for SDK timing on the
+same host. Look for `hold_started`, `hold_recovered`, `target_gap` and
+`stream_paused`. Publisher captures include the raw body timestamp,
+unchanged-body age in ms and the reason and duration of a gap on recovery.
+The raw body timestamp may use a different clock.
+
 To evaluate another ONNX policy with the same `proprio[810]`,
 `root_quat_hist[80]`, `ref_joint_pos[300]`, `ref_root[84]` inputs and
 `action[25]` output, pass `--policy /path/to/policy.onnx`. A same-stem `.yaml`

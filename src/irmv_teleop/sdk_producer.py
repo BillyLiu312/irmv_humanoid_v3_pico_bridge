@@ -19,6 +19,8 @@ import hashlib
 import json
 import math
 import os
+import queue
+import threading
 import sys
 import time
 from contextlib import nullcontext
@@ -369,6 +371,7 @@ class Producer:
 
         self.hold_candidate = None
         self.hold_count = 0
+        self.last_send_ns = None
         self.next_sequence = 1
         self.last_sequence = 0
         self.next_publish_ns = 0
@@ -406,6 +409,9 @@ class Producer:
             "producer_process_id": self.process_id.hex(),
             "monotonic_ns": int(self.clock.monotonic_ns() if now is None else now),
         }
+        record["wall_ns"] = self.clock.wall_ns()
+        if isinstance(self.reference, StandReference) and self.reference.stream is not None:
+            record.update(self.reference.stream.diagnostics())
         record.update(fields)
         self.logger(record)
         return record
@@ -769,6 +775,10 @@ class Producer:
         self.next_publish_ns = (
             scheduled if scheduled > completed else completed + self.target_period_ns
         )
+        if self.last_send_ns is not None and completed - self.last_send_ns > 2 * self.target_period_ns:
+            self._emit("target_gap", completed, gap_ms=(completed - self.last_send_ns) / 1e6,
+                       sequence=self.last_sequence, source_state_seq=source_seq)
+        self.last_send_ns = completed
         if hold_since is not None:
             self.hold_count += 1
             if self.hold_count == 1:
@@ -876,6 +886,9 @@ def _operator_log(record):
     elif event == "hold_recovered":
         state = "RECOVERED"
         hint = f"Live targets resumed after {record['held_targets']} held targets."
+    elif event == "target_gap":
+        state = "WARNING"
+        hint = f"Target send gap {record['gap_ms']:.1f} ms at seq={record['sequence']}."
     elif event == "streaming":
         state = "STREAMING"
         hint = f"Sending DDS targets from seq={record['sequence']}; SDK takeover is separate."
@@ -997,6 +1010,53 @@ class StandReference:
         return nullcontext(generation == self.reference_generation)
 
 
+class _BridgeLog:
+    """Keep disk and terminal writes off the producer thread."""
+
+    def __init__(self, directory, human):
+        self.path = directory / f"sdk-stand-{time.time_ns()}-{os.getpid()}.jsonl"
+        self.human = human
+        self.pending = queue.Queue(maxsize=1024)
+        self.dropped = 0
+        self.worker = threading.Thread(target=self._write, daemon=True)
+        self.worker.start()
+
+    def __call__(self, record):
+        try:
+            self.pending.put_nowait(dict(record, dropped_logs=self.dropped))
+        except queue.Full:
+            self.dropped += 1
+
+    def _write(self):
+        output = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            output = self.path.open("x", buffering=1)
+            if self.human:
+                print(f"[SDK producer] Log {self.path}", file=sys.stderr)
+        except OSError as exc:
+            print(f"Bridge log unavailable: {exc}", file=sys.stderr)
+        try:
+            for record in iter(self.pending.get, None):
+                if output:
+                    try:
+                        print(json.dumps(record), file=output)
+                    except OSError as exc:
+                        print(f"Bridge log failed: {exc}", file=sys.stderr)
+                        output = None
+                (_operator_log if self.human else Producer._default_logger)(record)
+        finally:
+            if output:
+                output.close()
+
+    def close(self):
+        try:
+            self.pending.put(None, timeout=1)
+        except queue.Full:
+            return
+        self.worker.join(timeout=2)
+
+
 def run_sdk_stand(
     *, config, domain=None, seconds=0.0, log_format="human", policy=None,
     connect="tcp://127.0.0.1:28701",
@@ -1025,6 +1085,9 @@ def run_sdk_stand(
     stream = MotionStream(
         robot, connect=connect, track_freshness=True, pico_after_ns=time.time_ns()
     )
+    from .paths import ROOT
+
+    log = _BridgeLog(ROOT / "reports", log_format == "human")
     try:
         reference = StandReference(robot, target_position, stream)
         producer = Producer(
@@ -1035,12 +1098,16 @@ def run_sdk_stand(
             policy_factory=lambda io, sample: TrackingPolicy(
                 robot, io, sample, policy=robot.policy_path
             ),
-            logger=_operator_log if log_format == "human" else None,
+            logger=log,
         )
+        log(dict(event="startup", policy=str(robot.policy_path), connect=connect,
+                 config=str(config), hold_limit_ms=MAX_HOLD_NS // 1_000_000,
+                 wall_ns=time.time_ns(), monotonic_ns=time.monotonic_ns()))
         return {
             **producer.run(seconds),
             "mode": "sdk_stand_policy",
             "policy": str(robot.policy_path),
         }
     finally:
+        log.close()
         stream.close()

@@ -739,6 +739,7 @@ def test_sdk_stand_policy_argument_is_passed_to_factory(tmp_path, monkeypatch):
     from irmv_teleop.robot import Robot
 
     probe = Robot()
+    monkeypatch.setattr("irmv_teleop.paths.ROOT", tmp_path)
     config = tmp_path / "run.json"
     instance = tmp_path / "instance.json"
     model = tmp_path / "model.json"
@@ -946,3 +947,12 @@ def test_live_reference_hold(layout, interrupt):
     assert sum(r["event"] == "hold_started" for r in logs) == 1
     assert any(r["event"] == "hold_recovered" for r in logs) == (interrupt == "recover")
     assert policies[0].targets == (6 if interrupt == "recover" else 1)
+
+
+def test_bridge_log(tmp_path):
+    from irmv_teleop.sdk_producer import _BridgeLog
+
+    log = _BridgeLog(tmp_path, human=False)
+    log(dict(event="target", sequence=42))
+    log.close()
+    assert json.loads(log.path.read_text())["sequence"] == 42
