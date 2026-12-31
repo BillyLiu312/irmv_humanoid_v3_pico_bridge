@@ -129,6 +129,7 @@ def publish(
     pico_status = None
     last = None
     disconnected = False
+    gap = {}
     anchor = None
     times = []
     output = Path(output or ROOT / f"reports/publish_{source}.json")
@@ -184,6 +185,9 @@ def publish(
                 )
                 buttons_socket.send(message.to_bytes())
                 if human is None:
+                    if not disconnected:
+                        gap = dict(body_loss_ns=received, body_loss_reason=device.body_status)
+                        print(f"[PICO] WARNING body data {device.body_status} at {received}", flush=True)
                     disconnected = True
                     anchor = None
                     time.sleep(0.01)
@@ -262,6 +266,11 @@ def publish(
                     if preview_qpos is None
                     else dict(payload, preview_qpos=np.asarray(preview_qpos).tolist())
                 )
+                row = dict(row, body_timestamp_ns=device.body_timestamp_ns,
+                           body_age_ms=device.body_age_ms, **gap)
+                if gap:
+                    row["body_loss_ms"] = (received - gap["body_loss_ns"]) / 1e6
+                    gap = {}
                 capture.write(json.dumps(row) + "\n")
             deadline += 1 / hz
             time.sleep(max(0, deadline - time.perf_counter()))

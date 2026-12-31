@@ -303,6 +303,7 @@ class PicoInput:
         self._body_updated = 0.0
 
     def read(self, *, fresh_only=False):
+        self.body_status = "unavailable"
         if not self.sdk.is_body_data_available():
             return None
         raw = np.asarray(self.sdk.get_body_joints_pose(), dtype=np.float64)
@@ -312,13 +313,17 @@ class PicoInput:
             raise ValueError("Invalid XRoboToolkit orientation")
         timestamp = getattr(self.sdk, "get_body_timestamp_ns", None)
         stamp = timestamp() if timestamp is not None else 0
+        self.body_timestamp_ns = int(stamp)
         key = stamp if stamp > 0 else raw.tobytes()
         now = time.monotonic()
         if key != self._body_key:
             self._body_key = key
             self._body_updated = now
         elif fresh_only or now - self._body_updated > 0.5:
+            self.body_status = "unchanged"
             return None
+        self.body_age_ms = round((now - self._body_updated) * 1000, 2)
+        self.body_status = "available"
         positions = self.coord.apply(raw[:, :3])
         quats = (self.coord * Rotation.from_quat(raw[:, 3:])).as_quat(scalar_first=True)
         return {
