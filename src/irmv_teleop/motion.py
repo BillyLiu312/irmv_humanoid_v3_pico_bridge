@@ -147,6 +147,7 @@ class MotionStream(RealtimeMotionBuffer):
         self.track_freshness = bool(track_freshness)
         self._pico_after_ns = pico_after_ns
         self._pico_start_ns = None
+        self._pause_count = 0
         # Freshness state must exist before super().__init__ can start the ZMQ thread.
         self._reference_lock = threading.Lock()
         self._reference_generation = 0
@@ -241,6 +242,8 @@ class MotionStream(RealtimeMotionBuffer):
             if _payload_flag(payload.get("paused", False)):
                 # A valid forward paused source is unusable immediately and never
                 # refreshes the monotonic clock.
+                if not self._reference_paused:
+                    self._pause_count += 1
                 self._reference_paused = True
                 self._retire_reference_locked(received_wall_ns)
                 self._last_reference_publish_ns = publish_ns
@@ -335,6 +338,17 @@ class MotionStream(RealtimeMotionBuffer):
             )
         with self._reference_lock:
             return self._reference_window_ready_locked(int(now_ns), int(monotonic_ns))
+
+    @property
+    def activation(self):
+        # Read only under the reference lock (including the send guard).
+        return self._pico_start_ns, self._pause_count
+
+    @contextmanager
+    def hold_guard(self, activation, now_ns, monotonic_ns):
+        with self._reference_lock:
+            _, ready = self._reference_window_ready_locked(now_ns, monotonic_ns)
+            yield not ready and not self._reference_paused and activation == self.activation
 
     def reference_status(self, now_ns: int) -> str:
         """Describe an unavailable reference without changing its admission state."""

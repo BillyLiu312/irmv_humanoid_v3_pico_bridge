@@ -881,8 +881,68 @@ def test_sdk_stand_waits_for_new_x_then_aligns_yaw_before_live_inference():
         latest = producer.policy.last_feeds["root_quat_hist"][-8:]
         np.testing.assert_allclose(latest[:4], history[-1, :4], atol=1e-6)
         np.testing.assert_allclose(latest[4:], pose[3:7], atol=1e-6)
-        tick(45, start, paused=True)
-        assert len(transport.targets) == 44
+        for seq in range(45, 59):
+            tick(seq, start, reset=seq == 45)
+            assert len(transport.targets) == seq
+            if seq < 58:
+                np.testing.assert_array_equal(transport.targets[-1].q, transport.targets[43].q)
+        assert producer.hold_count == 0
+        tick(59, start, paused=True)
+        assert len(transport.targets) == 58
         assert producer.last_pause_reason == "reference_timeout"
     finally:
         stream.close()
+
+
+@pytest.mark.parametrize("interrupt", ["recover", "expire", "pause", "owner", "feedback", "epoch", "stale"])
+def test_live_reference_hold(layout, interrupt):
+    from irmv_teleop.sdk_producer import StandReference
+
+    producer, transport, stream, clock, policies, logs = make_producer(layout)
+    stand = object.__new__(StandReference)
+    stand.stream = stream
+    stand.live = True
+    stand.last_sent_generation = 1
+    producer.reference = stand
+    stream.activation = (123, 0)
+    stream.diagnostics = lambda: {}
+    stream.reference_status = lambda now: "buffering"
+
+    @contextmanager
+    def contextmanager_guard(activation, *args):
+        yield activation == stream.activation and not stream.fresh
+
+    stream.hold_guard = contextmanager_guard
+
+    def tick(seq):
+        clock.advance(20_000_000)
+        state = make_state(layout, seq, execution_state=3)
+        state.producer_id = PROCESS
+        if seq > 2:
+            if interrupt == "owner":
+                state.producer_id = bytes(16)
+            if interrupt == "epoch":
+                state.epoch += 1
+            if interrupt == "feedback":
+                state.healthy = False
+            if interrupt == "pause":
+                stream.reference_status = lambda now: "paused"
+        if seq <= 2 or interrupt != "stale":
+            transport.states.append(state)
+        producer.step()
+
+    tick(1)
+    stream.fresh = False
+    for seq in range(2, 20):
+        stream.bump_generation()
+        if interrupt == "recover" and seq == 15:
+            stream.fresh = True
+        tick(seq)
+    assert len(transport.targets) == dict(recover=19, expire=18, stale=7).get(interrupt, 2)
+    for i, frame in enumerate(transport.targets, 1):
+        assert frame.sequence == i
+        assert frame.source_state_seq == (min(i, 2) if interrupt == "stale" else i)
+        np.testing.assert_array_equal(frame.q, transport.targets[0].q)
+    assert sum(r["event"] == "hold_started" for r in logs) == 1
+    assert any(r["event"] == "hold_recovered" for r in logs) == (interrupt == "recover")
+    assert policies[0].targets == (6 if interrupt == "recover" else 1)

@@ -84,6 +84,15 @@ IMU yaw with the PICO root yaw in its observations. Subsequent turns are tracked
 relative to that heading. Pressing X again pauses publication immediately.
 A fresh segment realigns yaw before resuming.
 
+During live SDK tracking, a brief PICO reference interruption triggers a
+warning. While feedback stays fresh and healthy and the same producer owns
+the same runtime, session and epoch, `sdk-stand` sends the last live joint
+positions at 50 Hz with zero velocity and feed-forward torque and the same
+PD gains. This is an active position hold. It can exert torque and cannot
+guarantee balance. The hold expires 350 ms after the last live target.
+Repeated resets cannot extend it. On expiry publication stops and the SDK
+watchdog remains in effect. SDK takeover and shutdown remain separate controls.
+
 To evaluate another ONNX policy with the same `proprio[810]`,
 `root_quat_hist[80]`, `ref_joint_pos[300]`, `ref_root[84]` inputs and
 `action[25]` output, pass `--policy /path/to/policy.onnx`. A same-stem `.yaml`

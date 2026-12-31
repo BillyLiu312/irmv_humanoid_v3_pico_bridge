@@ -37,6 +37,8 @@ MAX_JOINTS = 64
 TARGET_PERIOD_US = 20_000
 REFERENCE_TIMEOUT_NS = 150_000_000
 FEEDBACK_TIMEOUT_NS = 100_000_000
+# One 260 ms reference window plus scheduling margin, never renewed by holds.
+MAX_HOLD_NS = 350_000_000
 STATE_EVIDENCE_PERIOD_NS = 1_000_000_000
 LOOP_PERIOD_S = 0.002
 
@@ -365,6 +367,8 @@ class Producer:
         self.reference_ready = False
         self.reference_sample_generation = self.reference_generation
 
+        self.hold_candidate = None
+        self.hold_count = 0
         self.next_sequence = 1
         self.last_sequence = 0
         self.next_publish_ns = 0
@@ -407,6 +411,11 @@ class Producer:
         return record
 
     def _mark_paused(self, reason, now_mono, **fields):
+        if self.hold_count:
+            fields["held_targets"] = self.hold_count
+            fields["hold_elapsed_ms"] = (now_mono - self.hold_start_ns) / 1e6
+        self.hold_candidate = None
+        self.hold_count = 0
         reference_status = None
         if reason == "reference_timeout":
             status = getattr(self.reference, "reference_status", None)
@@ -478,6 +487,8 @@ class Producer:
         except ValueError as exc:
             valid, invalid = False, str(exc)
 
+        if self.hold_candidate and self._tracking_context(state) != self.hold_candidate[0]:
+            self.hold_candidate = None
         self.seen_runtimes.add(runtime_id)
         self.state = state
         self.state_runtime = runtime_id
@@ -522,6 +533,7 @@ class Producer:
                 self._observe_state(state, now_mono)
         except Exception as exc:
             self.stats["read_failures"] += 1
+            self.state_valid = False
             self.reference_ready = False
             self._mark_paused("state_read_failed", now_mono, detail=str(exc))
 
@@ -626,9 +638,32 @@ class Producer:
             return False, "reference_timeout"
         return True, None
 
+    def _tracking_context(self, state):
+        if (_enum_value(state.execution_state) != 3
+                or _id_bytes(state.producer_id) != self.process_id):
+            return None
+        return (_id_bytes(state.runtime_id), _id_bytes(state.session_id), int(state.epoch))
+
+    def _try_hold(self, now_mono):
+        if self.hold_candidate is None:
+            return False
+        context, activation, live_ns, target = self.hold_candidate
+        if now_mono - live_ns >= MAX_HOLD_NS or self._tracking_context(self.state) != context:
+            return False
+        stream = self.reference.stream
+        if stream.reference_status(self.clock.wall_ns()) == "paused":
+            return False
+        if now_mono < self.next_publish_ns:
+            return True
+        guard = stream.hold_guard(activation, self.clock.wall_ns(), now_mono)
+        return self._send(target, self.state_seq, self.state_runtime, now_mono,
+                          guard, hold_since=live_ns)
+
     def _maybe_publish(self, now_mono):
         ready, reason = self._readiness(now_mono)
         if not ready:
+            if reason == "reference_timeout" and self._try_hold(now_mono):
+                return
             self._mark_paused(reason, now_mono)
             return
         if now_mono < self.next_publish_ns:
@@ -640,6 +675,8 @@ class Producer:
         source_mono = self.state_mono
         sample = self._take_reference_sample(now_mono)
         if sample is None:
+            if self._try_hold(now_mono):
+                return
             self._mark_paused("reference_timeout", now_mono)
             return
         generation = self.reference_sample_generation
@@ -647,6 +684,7 @@ class Producer:
         try:
             target = self._infer(sample)
         except Exception as exc:
+            self.hold_candidate = None
             self._emit("inference_failed", now_mono, detail=str(exc))
             return
 
@@ -655,6 +693,8 @@ class Producer:
         self._drain_states(after)
         fresh, current_generation = self._reference_validation(after)
         if not fresh:
+            if self._readiness(after)[1] == "reference_timeout" and self._try_hold(after):
+                return
             self._mark_paused("reference_timeout", after)
             return
         if current_generation != generation:
@@ -670,6 +710,19 @@ class Producer:
             self._mark_paused("runtime_replaced", after)
             return
 
+        guard = self.reference.reference_guard(
+            generation, self.clock.wall_ns(), self.clock.monotonic_ns()
+        )
+        if not self._send(target, source_seq, source_runtime, after, guard, generation):
+            guard_after = self.clock.monotonic_ns()
+            fresh, current_generation = self._reference_validation(guard_after)
+            if not fresh and self._try_hold(guard_after):
+                return
+            reason = "reference_gap" if fresh and current_generation != generation else "reference_timeout"
+            self._mark_paused(reason, guard_after)
+
+    def _send(self, target, source_seq, source_runtime, after, guard,
+              generation=None, hold_since=None):
         q_sdk = self.layout.encode(target)
         zeros = np.zeros_like(q_sdk)
         frame = self.transport.make_external_target(
@@ -685,32 +738,28 @@ class Producer:
             kp=self.layout.encode(self.robot.kp),
             kd=self.layout.encode(self.robot.kd),
         )
-        written = False
         try:
-            # The reference lock is held only across the best-effort send: a
-            # segment retirement before this point must suppress the frame.
-            with self.reference.reference_guard(
-                generation,
-                self.clock.wall_ns(),
-                self.clock.monotonic_ns(),
-            ) as guard_ready:
-                if guard_ready:
-                    self.transport.write_external_target(frame)
-                    written = True
+            with guard as guard_ready:
+                if not guard_ready:
+                    return False
+                if hold_since is not None:
+                    now = self.clock.monotonic_ns()
+                    if now - hold_since >= MAX_HOLD_NS or now - self.state_mono > self.feedback_timeout_ns:
+                        return False
+                self.transport.write_external_target(frame)
+                if hold_since is None:
+                    self.hold_candidate = None
+                    if isinstance(self.reference, StandReference) and self.reference.live:
+                        context = self._tracking_context(self.state)
+                        if context is not None:
+                            self.hold_candidate = (
+                                context, self.reference.stream.activation, after, target.copy()
+                            )
         except Exception as exc:
             self.stats["write_failures"] += 1
             self._emit("write_failed", after, detail=str(exc))
-            return
-        if not written:
-            guard_after = self.clock.monotonic_ns()
-            fresh, current_generation = self._reference_validation(guard_after)
-            if not fresh:
-                self._mark_paused("reference_timeout", guard_after)
-            elif current_generation != generation:
-                self._mark_paused("reference_gap", guard_after)
-            else:
-                self._mark_paused("reference_timeout", guard_after)
-            return
+            self.hold_candidate = None
+            return True  # Transport failure already reported, not a reference gap.
 
         completed = self.clock.monotonic_ns()
         self.stats["external_targets"] += 1
@@ -720,6 +769,19 @@ class Producer:
         self.next_publish_ns = (
             scheduled if scheduled > completed else completed + self.target_period_ns
         )
+        if hold_since is not None:
+            self.hold_count += 1
+            if self.hold_count == 1:
+                self.hold_start_ns = hold_since
+                self._emit("hold_started", completed, sequence=self.last_sequence,
+                           source_state_seq=source_seq, limit_ms=MAX_HOLD_NS // 1_000_000,
+                           reason=self.reference.reference_status(self.clock.wall_ns()))
+            return True
+        if self.hold_count:
+            self._emit("hold_recovered", completed, held_targets=self.hold_count,
+                       elapsed_ms=(completed - self.hold_start_ns) / 1e6,
+                       sequence=self.last_sequence, source_state_seq=source_seq)
+            self.hold_count = 0
         if isinstance(self.reference, StandReference):
             if self.last_sequence == 1:
                 self._emit("stand_reference", completed)
@@ -735,6 +797,8 @@ class Producer:
                 source_state_seq=source_seq,
                 runtime_id=source_runtime.hex(),
             )
+
+        return True
 
     # -- run loop ------------------------------------------------------------
 
@@ -805,15 +869,22 @@ def _operator_log(record):
     if event in ("inference_fps", "inference_drop"):
         print(f"[SDK producer] {format_fps(record)}", file=sys.stderr, flush=True)
         return
-    if event == "streaming":
+    if event == "hold_started":
+        state = "WARNING"
+        hint = (f"PICO {record['reason']}, holding last target at seq={record['sequence']} "
+                f"for up to {record['limit_ms']} ms from the last live target.")
+    elif event == "hold_recovered":
+        state = "RECOVERED"
+        hint = f"Live targets resumed after {record['held_targets']} held targets."
+    elif event == "streaming":
         state = "STREAMING"
+        hint = f"Sending DDS targets from seq={record['sequence']}; SDK takeover is separate."
     elif event == "stand_reference":
         state = "STAND"
         hint = "Using SDK initialization pose. Press PICO X from preview to track live."
     elif event == "pico_aligned":
         state = "PICO LIVE"
         hint = "Yaw aligned. Sending live policy targets."
-        hint = f"Sending DDS targets from seq={record['sequence']}; SDK takeover is separate."
     elif event == "stream_paused":
         state = "NOT STREAMING"
         reason = record["reason"]
