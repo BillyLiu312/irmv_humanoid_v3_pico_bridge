@@ -112,6 +112,8 @@ uv run --frozen irmv-teleop sdk-producer \
 
 仓库随附 `configs/irmv_fixed_neck.layout.json`：SDK 顺序的 25 个关节名，对应 `config/irmv_fixed_neck/model.json`，其 `layout_id` 为 `e7b40c9a716e3e478f5705d6e86162600d8c4cace38dd3c0a0c285ec6b916033`。当前策略（`description_aligned_rubber_hands_s0_20261210`）已按同一份机器人描述命名并训练，`policy_joint_names` 与该列表完全一致且顺序相同，因此 producer 只做同名重排和 `layout_id` 校验，不再包含别名或反号映射。换本体或换策略后仍须保证两侧名字集合相同、`layout_id` 匹配，否则 producer 拒绝启动。
 
+测试其他策略时，给 `sdk-producer` 加 `--policy /path/to/candidate.onnx`。优先使用同目录的 `candidate.yaml`；没有时沿用默认部署 YAML，需确认关节顺序和动作缩放一致。不传 `--policy` 时仍使用冻结策略。切换模型时退出 External 后重启 producer。
+
 producer 可以在 SDK 之前或之后启动；参考和反馈未同时有效时它保持沉默。操作端用 SDK 终端：`d` 进入 Damping，`i` 进入 Ready，`g` 从 Ready 请求 External，`d` 停止，`x` 退出。`g` 对当时可见的合格来源只做一次选择：没有来源或来源不唯一时拒绝本次请求并保持 Ready，不会自动重试或触发接管；唯一来源通过 runtime 的当前状态、布局、新鲜度和连续性检查后才进入 External。producer 在接管前也持续发布 feed，所以 SDK 无需等待或重启。
 
 只切断参考发布器时，producer 不再产生新目标，但进程、应用和 runtime 继续运行；runtime 按自身命令时限回退到 Damping（`CommandTimeout`）。参考恢复后 producer 从原进程序号继续发布，SDK 不会自动重新接管；操作员需先回到 Ready，再按 `g` 重新选择。Fake 后端上的采纳只证明 SDK 接受了外部目标，不证明物理执行或平衡。

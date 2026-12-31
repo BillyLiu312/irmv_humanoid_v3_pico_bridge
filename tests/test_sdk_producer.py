@@ -734,7 +734,34 @@ def test_sdk_stand_uses_sdk_init_reference_and_publishes_policy_output():
     assert producer.last_pause_reason == "feedback_timeout"
 
 
-def test_sdk_stand_policy_argument_is_passed_to_factory(tmp_path, monkeypatch):
+def test_sdk_producer_cli_loads_selected_policy(tmp_path, monkeypatch):
+    from irmv_teleop import cli, sdk_producer
+    from irmv_teleop.paths import POLICY as bundled
+
+    candidate = tmp_path / "candidate.onnx"
+    candidate.symlink_to(bundled)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", [
+        "irmv-teleop", "sdk-producer", "--connect", "tcp://127.0.0.1:28701",
+        "--domain", "3", "--layout", "layout.json", "--policy", candidate.name,
+    ])
+
+    def run(robot, **kwargs):
+        layout = JointLayout.from_names(robot.names, robot.names)
+        transport = FakeTransport()
+        transport.states.append(make_state(layout, 10, robot.q0))
+        reference = sdk_producer.StandReference(robot, dict(zip(robot.names, robot.q0)))
+        producer = Producer(robot, layout, transport, reference, clock=FakeClock())
+        producer.step()
+        assert producer.policy.policy_path == candidate
+        assert len(transport.targets) == 1
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(sdk_producer, "run_sdk_producer", run)
+    cli.main()
+
+
+def test_sdk_stand_policy_argument_selects_robot_model(tmp_path, monkeypatch):
     from irmv_teleop import sdk_producer
     from irmv_teleop.robot import Robot
 
@@ -763,11 +790,6 @@ def test_sdk_stand_policy_argument_is_passed_to_factory(tmp_path, monkeypatch):
     custom.write_bytes(b"policy placeholder; Robot does not parse ONNX")
     captured = {}
 
-    class FakeTrackingPolicy:
-        def __init__(self, robot, io, sample, policy=None):
-            captured["factory_policy"] = policy
-            captured["robot_policy"] = robot.policy_path
-
     class FakeProducer:
         def __init__(self, **kwargs):
             captured["producer"] = kwargs
@@ -776,15 +798,12 @@ def test_sdk_stand_policy_argument_is_passed_to_factory(tmp_path, monkeypatch):
             captured["seconds"] = seconds
             return {"status": "PASS"}
 
-    monkeypatch.setattr("irmv_teleop.policy.TrackingPolicy", FakeTrackingPolicy)
     monkeypatch.setattr(sdk_producer, "DdsTransport", lambda domain: object())
     monkeypatch.setattr(sdk_producer, "Producer", FakeProducer)
 
     result = sdk_producer.run_sdk_stand(config=config, policy=custom, seconds=1.5)
 
-    captured["producer"]["policy_factory"](None, None)
-    assert captured["factory_policy"] == custom.absolute()
-    assert captured["robot_policy"] == custom.absolute()
+    assert captured["producer"]["robot"].policy_path == custom.absolute()
     assert captured["seconds"] == 1.5
     assert result["status"] == "PASS"
     assert result["mode"] == "sdk_stand_policy"

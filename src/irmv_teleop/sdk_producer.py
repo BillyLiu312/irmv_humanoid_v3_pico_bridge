@@ -599,7 +599,9 @@ class Producer:
             if self.policy_factory is None:
                 from .policy import TrackingPolicy
 
-                self.policy = TrackingPolicy(self.robot, self.io, sample)
+                self.policy = TrackingPolicy(
+                    self.robot, self.io, sample, policy=self.robot.policy_path
+                )
             else:
                 self.policy = self.policy_factory(self.io, sample)
             self.policy.reset(sample)
@@ -947,7 +949,7 @@ def run_sdk_producer(
             reference,
             logger=_operator_log if log_format == "human" else None,
         )
-        return producer.run(seconds=seconds)
+        return {**producer.run(seconds=seconds), "policy": str(robot.policy_path)}
     finally:
         reference.close()
 
@@ -1062,7 +1064,6 @@ def run_sdk_stand(
     connect="tcp://127.0.0.1:28701",
 ):
     from .motion import MotionStream
-    from .policy import TrackingPolicy
     from .robot import Robot
 
     run = json.loads(config.read_text())
@@ -1095,9 +1096,6 @@ def run_sdk_stand(
             layout=layout,
             transport=DdsTransport(dds["domain"] if domain is None else domain),
             reference=reference,
-            policy_factory=lambda io, sample: TrackingPolicy(
-                robot, io, sample, policy=robot.policy_path
-            ),
             logger=log,
         )
         log(dict(event="startup", policy=str(robot.policy_path), connect=connect,

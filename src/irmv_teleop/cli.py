@@ -43,7 +43,12 @@ def main():
             p.add_argument("--calibration", type=Path)
     p = sub.add_parser(
         "sdk-producer",
-        help="Run the frozen policy as an SDK external producer over DDS",
+        help="Run an ONNX policy as an SDK external producer over DDS",
+    )
+    p.add_argument(
+        "--policy",
+        type=Path,
+        help="Override the frozen ONNX policy; use its companion .yaml when present",
     )
     p.add_argument("--connect", required=True, help="Reference ZMQ publisher address")
     p.add_argument("--domain", type=int, required=True, help="DDS domain")
@@ -97,7 +102,7 @@ def main():
         from .robot import Robot
         from .sdk_producer import run_sdk_producer
 
-        result = run_sdk_producer(Robot(), **args)
+        result = run_sdk_producer(Robot(policy=args.pop("policy")), **args)
     else:
         from .robot import Robot, RobotModel
 
