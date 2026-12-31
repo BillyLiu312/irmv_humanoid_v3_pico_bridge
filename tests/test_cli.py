@@ -30,6 +30,8 @@ def test_stand_only_without_xr(tmp_path, monkeypatch, policy_path, capfd):
     "args",
     [
         "sim --stand-only --motion x --policy y",
+        "sim --policy x --show-reference --no-viewer",
+        "producer --policy x --config run.json --show-reference",
         "producer --config run.json",
         "producer --policy model.onnx",
         "publish",

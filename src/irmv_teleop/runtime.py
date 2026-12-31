@@ -12,6 +12,7 @@ from .policy import TrackingPolicy
 from .publish import live_reference
 from .robot import Robot, MuJoCoRobotIO
 from .sdk_producer import StandReference
+from sim2real.utils.math import quat_conjugate, quat_mul
 
 
 def viewer_for(robot, io, events, reset):
@@ -35,6 +36,60 @@ def viewer_for(robot, io, events, reset):
     return view
 
 
+def _set_reference_pose(qpos, root_position, sample, yaw_offset):
+    # After the physics step, window index 1 is current. Undo the policy's
+    # sim-to-reference yaw alignment, but keep changes in reference heading.
+    qpos[:3] = root_position
+    qpos[3:7] = quat_mul(quat_conjugate(yaw_offset), sample.body_quat_w[0, 1, 0])
+    qpos[7:] = sample.joint_pos[0, 1]
+
+
+class _ReferenceOverlay:
+    def __init__(self, view):
+        from mjviser.conversions import merge_geoms
+
+        self.view = view
+        model = view.model
+        self.data = mujoco.MjData(model)
+        # mjviser moves this world frame when the camera follows a body.
+        self.frame = view.server.scene.add_frame(
+            f"{view.scene.fixed_bodies_frame.name}/reference",
+            show_axes=False,
+            visible=False,
+        )
+        self.meshes = {}
+        for body_id in range(1, model.nbody):
+            body = model.body(body_id)
+            start = body.geomadr[0]
+            geoms = [
+                i for i in range(start, start + body.geomnum[0])
+                if model.geom_rgba[i, 3] > 0
+            ]
+            if not geoms:
+                continue
+            mesh = merge_geoms(model, geoms)
+            self.meshes[body_id] = view.server.scene.add_mesh_simple(
+                f"{self.frame.name}/{body.name}",
+                mesh.vertices,
+                mesh.faces,
+                color=(20, 190, 255),
+                opacity=0.4,
+                cast_shadow=False,
+                receive_shadow=False,
+            )
+
+    def sync(self, sample, yaw_offset):
+        view, data = self.view, self.data
+        _set_reference_pose(data.qpos, view.data.qpos[:3], sample, yaw_offset)
+        mujoco.mj_kinematics(view.model, data)
+        with view.server.atomic():
+            view.sync()
+            for body_id, mesh in self.meshes.items():
+                mesh.position = data.xpos[body_id]
+                mesh.wxyz = data.xquat[body_id]
+            self.frame.visible = True
+
+
 def _tracking_error(io, ref):
     pos, quat = ref.body_pos_w[0, 0, 0], ref.body_quat_w[0, 0, 0]
     z = abs(float(pos[2] - io.data.qpos[2]))
@@ -45,7 +100,7 @@ def _tracking_error(io, ref):
         return f"Simulation tracking failed: height error {z:.3f} m, vertical alignment error {abs(tilt[0] - tilt[1]):.3f}."
 
 
-def run_sim(*, policy, motion, stand_only, viewer, seconds, events):
+def run_sim(*, policy, motion, stand_only, viewer, seconds, events, show_reference=False):
     robot = Robot(policy)
     clip = MotionClip(robot, motion) if motion else None
     io = MuJoCoRobotIO(robot)
@@ -65,6 +120,7 @@ def run_sim(*, policy, motion, stand_only, viewer, seconds, events):
         view = viewer_for(robot, io, events, reset) if viewer else None
         if view:
             stack.callback(view.close)
+        overlay = _ReferenceOverlay(view) if view and show_reference else None
         paced = bool(stream or view)
         health = events.monitor
         start = deadline = time.monotonic()
@@ -163,7 +219,10 @@ def run_sim(*, policy, motion, stand_only, viewer, seconds, events):
                 frozen = True
             if view:
                 mujoco.mj_kinematics(robot.model, io.data)
-                view.sync()
+                if overlay:
+                    overlay.sync(sample, controller.offset)
+                else:
+                    view.sync()
             if paced:
                 deadline += 0.02
                 now = time.monotonic()

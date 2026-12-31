@@ -25,7 +25,13 @@ def _parse(argv):
     producer = sub.add_parser("producer", help="Offer unarmed SDK targets")
     producer.add_argument("--config", type=Path, required=True, help="SDK run.json")
     sim = sub.add_parser("sim", help="Run local lockstep MuJoCo")
-    sim.add_argument("--no-viewer", dest="viewer", action="store_false")
+    display = sim.add_mutually_exclusive_group()
+    display.add_argument("--no-viewer", dest="viewer", action="store_false")
+    display.add_argument(
+        "--show-reference",
+        action="store_true",
+        help="Overlay the translucent reference at the simulated pelvis position",
+    )
     for driver in (producer, sim):
         driver.add_argument(
             "--policy", type=Path, required=True, help="Self-contained ONNX v1 policy"

@@ -37,6 +37,7 @@ Supply a **self-contained ONNX v1** file from training. See the [full format, ob
 
 ```sh
 irmv-teleop sim --policy policy.onnx --stand-only
+irmv-teleop sim --policy policy.onnx --motion walk.npz --show-reference
 irmv-teleop sim --policy policy.onnx --motion walk.npz --seconds 10 --no-viewer
 irmv-teleop sim --policy policy.onnx
 irmv-teleop producer --config run.json --policy policy.onnx --stand-only
@@ -48,7 +49,9 @@ irmv-teleop calibrate --height 1.75
 
 **Calibration:** on first use or incompatible geometry, enter your height in metres and confirm readiness. Stand still, legs straight, arms down, for the countdown and 60 fresh samples. Run `irmv-teleop calibrate` again when changing operators. Only successful capture replaces `$XDG_CONFIG_HOME/irmv-teleop/calibration.json` (default `~/.config/irmv-teleop/calibration.json`). No raw poses are saved.
 
-**Local sim:** open the printed viewer URL (port 8080). The reference physics profile uses four 5 ms steps per action, description inertias and foot collisions, explicit armature and a 50 Nm actuator cap. It is not assumed equivalent to older training scenes. Live loss freezes physics; after a fall use **Reset simulation**. Headless tracking failures exit nonzero. Offline input is a numeric NPZ with scalar `fps`, string `joint_names[25]`, `joint_pos[T,25]`, `body_pos_w[T,B,3]`, `body_quat_w[T,B,4]` (pelvis first; SI, Z up, wxyz). Sampling uses simulation ticks, not wall time. Provide 512 resampled frames for a 10-second comparison. The viewer does not skip physics.
+**Local sim:** open the printed viewer URL (port 8080). Add `--show-reference` to overlay the reference in translucent blue for replay, live tracking or standing. Its pelvis follows the simulated pelvis in XYZ every frame, so you can compare joint poses and orientation without translation drift. This only affects the viewer.
+
+The reference physics profile uses four 5 ms steps per action, description inertias and foot collisions, explicit armature and a 50 Nm actuator cap. It is not assumed equivalent to older training scenes. Live loss freezes physics; after a fall use **Reset simulation**. Headless tracking failures exit nonzero. Offline input is a numeric NPZ with scalar `fps`, string `joint_names[25]`, `joint_pos[T,25]`, `body_pos_w[T,B,3]`, `body_quat_w[T,B,4]` (pelvis first; SI, Z up, wxyz). Sampling uses simulation ticks, not wall time. Provide 512 resampled frames for a 10-second comparison. The viewer does not skip physics.
 
 **Producer:** start the SDK runtime and application separately, first using the SDK simulation backend. Pass their `run.json`; relative `robot_instance` and `robot_model` paths resolve from their declaring files. DDS domain/interface, logical layout, limits, initialization target and 20 ms supervision period come from that deployment. Use logical joint control for parallel axes. Check pelvis-frame XYZ gyro and roll/pitch/yaw conventions independently before hardware use. The standing reference is the SDK initialization target, not the policy offset. A successful `ExternalTarget` write is not evidence of execution. Initialize and explicitly select the external feed in the SDK while standing, then press X. Only the SDK may authorize or reselect it.
 

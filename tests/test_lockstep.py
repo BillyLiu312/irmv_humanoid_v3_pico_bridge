@@ -37,6 +37,21 @@ def test_slow_viewer_does_not_change_trace(
     np.testing.assert_allclose(np.asarray(traces[0])[:, -25:], clip.q[:5], atol=1e-7)
 
 
+def test_reference_follows_moving_pelvis_without_losing_pose(robot, clip):
+    pose = robot.default_qpos.copy()
+    sample = clip.window(0)
+    yaw_offset = np.array([0.5**0.5, 0, 0, 0.5**0.5])
+    sample.body_quat_w[0, 1, 0] = [0, 0, 0, 1]
+    for step in (1, 2, 100):
+        sample.body_pos_w[0, 1, 0] = [step, -step, 1.2]
+        root = [0.03 * step, 0.02 * step, 0.85 - 0.001 * step]
+        runtime._set_reference_pose(pose, root, sample, yaw_offset)
+        np.testing.assert_array_equal(pose[:3], root)
+        np.testing.assert_allclose(pose[3:7], yaw_offset, atol=1e-7)
+        np.testing.assert_allclose(pose[7:], clip.q[1], atol=1e-7)
+        np.testing.assert_allclose(sample.body_pos_w[0, 1, 0], [step, -step, 1.2])
+
+
 def test_last_window_and_short_clip(robot, motion_path, tmp_path, clip):
     np.testing.assert_allclose(
         clip.window(len(clip) - 12).joint_pos[0, -1], clip.q[-1], atol=1e-7
