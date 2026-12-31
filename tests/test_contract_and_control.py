@@ -176,6 +176,34 @@ def test_robotio_uses_implicit_pd_and_effort_saturation(robot):
     assert tuple(robot.model.actuator_biasprm[0, 1:3]) == (-70.0, -2.0)
 
 
+def test_pico_preparation_precedes_capture_timeout(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from irmv_teleop import publish
+
+    robot = RobotModel()
+    pose, height = calibration_pose(robot, arms_down=True)
+    frame = robot_as_human(robot, pose)
+    elapsed = 0.0
+    reads = []
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def read(*, fresh_only):
+        reads.append(elapsed)
+        return frame
+
+    device = SimpleNamespace(read=read, close=lambda: None)
+    monkeypatch.setattr(publish, "PicoInput", lambda: device)
+    monkeypatch.setattr(publish, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep))
+    publish.calibrate_pico(
+        robot, height=height, output=tmp_path / "pose.json", samples=2, timeout=1
+    )
+    assert reads == pytest.approx([3.0, 3.02])
+
+
 def test_synthetic_ik_recovers_moving_pose(robot, tmp_path):
     q, height = calibration_pose(robot)
     human = robot_as_human(robot, q)

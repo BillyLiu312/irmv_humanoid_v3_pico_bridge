@@ -24,12 +24,13 @@ def calibrate_pico(robot, *, height, output=None, samples=60, timeout=30):
     output = Path(output or ROOT / "configs/xrobot_to_irmv.calibrated.json")
     device = PicoInput()
     frames = []
-    deadline = time.monotonic() + timeout
-    print(
-        "Stand upright with straight legs and both arms hanging straight down; collecting calibration.",
-        flush=True,
-    )
     try:
+        print("Stand upright with straight legs and both arms hanging straight down.", flush=True)
+        for remaining in (3, 2, 1):
+            print(f"Calibration starts in {remaining}...", flush=True)
+            time.sleep(1)
+        print("Collecting calibration. Keep still.", flush=True)
+        deadline = time.monotonic() + timeout
         while len(frames) < samples and time.monotonic() < deadline:
             frame = device.read(fresh_only=True)
             if frame is not None:
