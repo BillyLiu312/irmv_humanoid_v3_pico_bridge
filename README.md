@@ -42,6 +42,7 @@ irmv-teleop sim --policy policy.onnx --motion walk.npz --seconds 10 --no-viewer
 irmv-teleop sim --policy policy.onnx
 irmv-teleop producer --config run.json --policy policy.onnx --stand-only
 irmv-teleop producer --config run.json --policy policy.onnx
+irmv-teleop producer --real --policy policy.onnx
 irmv-teleop calibrate --height 1.75
 ```
 
@@ -57,7 +58,11 @@ The reference physics profile uses four 5 ms steps per action, description inert
 
 On transient reference loss, only a currently owned, healthy live session may repeat its last position target for up to 350 ms from that live target. Explicit pause, ownership changes or invalid feedback invalidate the hold. The bridge never requests takeover. The SDK simulation exercises the same asynchronous path as hardware; it is not the local lockstep baseline.
 
-Normally DDS and XR run in the host namespace. For isolated deployments set `IRMV_DDS_LAUNCHER` to an authorized executable that enters the existing `irmv-dds` namespace and `exec`s its arguments, preserving environment and filesystem access. Only the DDS worker enters that namespace. No implicit sudo, network setup or host fallback.
+**Installed Real SDK:** from a normal user terminal on the host, use `producer --real` instead of wrapping the bridge in `sudo ip netns exec`. It reads `/opt/irmv/etc/irmv/run.json` by default. For a different installation, `--config` takes precedence over `IRMV_CONFIG`, then `$IRMV_PREFIX/etc/irmv/run.json`. Use the same configuration as the running SDK. Add `--stand-only` to check standing without PICO.
+
+`--real` uses `sudo` and `ip netns exec` to enter the existing `irmv-dds` namespace for the DDS worker, then runs it as the invoking user with the same Python interpreter. XR and calibration stay on the host. The bridge does not create the namespace, fall back to host DDS on failure, or arm the SDK. Without `--real`, `producer` requires `--config` and normally runs on the host.
+
+If your deployment provides an authorized launcher, set `IRMV_DDS_LAUNCHER` to its executable path. With or without `--real`, it replaces the built-in sudo path and must enter `irmv-dds` and `exec` its arguments, preserving environment and filesystem access.
 
 ## Experiments and diagnostics
 

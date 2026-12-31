@@ -11,6 +11,8 @@ import sys
 from .events import EventLog
 from .paths import sha256
 
+_DDS_NAMESPACE = Path("/run/netns/irmv-dds")
+
 
 def _duration(value):
     seconds = float(value)
@@ -22,8 +24,19 @@ def _duration(value):
 def _parse(argv):
     parser = argparse.ArgumentParser(prog="irmv-teleop")
     sub = parser.add_subparsers(dest="command", required=True)
-    producer = sub.add_parser("producer", help="Offer unarmed SDK targets")
-    producer.add_argument("--config", type=Path, required=True, help="SDK run.json")
+    producer = sub.add_parser(
+        "producer", help="Offer unarmed SDK targets", allow_abbrev=False
+    )
+    producer.add_argument(
+        "--real",
+        action="store_true",
+        help="Run only DDS in irmv-dds via sudo or IRMV_DDS_LAUNCHER; does not arm the SDK",
+    )
+    producer.add_argument(
+        "--config",
+        type=Path,
+        help="SDK run.json (required unless --real uses the installed SDK config)",
+    )
     sim = sub.add_parser("sim", help="Run local lockstep MuJoCo")
     display = sim.add_mutually_exclusive_group()
     display.add_argument("--no-viewer", dest="viewer", action="store_false")
@@ -58,7 +71,32 @@ def _parse(argv):
     calibrate.add_argument("--height", type=float, metavar="METERS")
     for command in (producer, sim, calibrate):
         command.add_argument("--log-format", choices=["human", "json"], default="human")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "producer" and not args.real and args.config is None:
+        producer.error("--config is required without --real")
+    return args
+
+
+def _sudo_launcher():
+    if not _DDS_NAMESPACE.exists():
+        raise RuntimeError(f"Missing {_DDS_NAMESPACE}; check the SDK network setup")
+    uid = os.getuid()
+    if uid == 0:
+        raise RuntimeError("Run producer --real as your normal user, without sudo")
+    # Restore worker settings only after dropping privileges, not via sudo -E.
+    return [
+        "sudo",
+        "--",
+        "ip",
+        "netns",
+        "exec",
+        _DDS_NAMESPACE.name,
+        "/usr/bin/sudo",
+        "-u",
+        f"#{uid}",
+        "--",
+        "/usr/bin/env",
+    ]
 
 
 def _isolated(launcher, argv, args, events, output):
@@ -68,19 +106,32 @@ def _isolated(launcher, argv, args, events, output):
 
     robot = Robot(args.policy)
     load_deployment(args.config, robot)
-    env = dict(os.environ)
-    env.pop("IRMV_DDS_LAUNCHER")
-    env["_IRMV_DDS_WORKER"] = "1"
+    prefix = [launcher] if launcher else _sudo_launcher()
+    if not launcher and not args.stand_only:
+        # Authenticate before XR starts sending to the time-bounded IPC socket.
+        subprocess.run(["sudo", "-v"], check=True)
     source = (
         nullcontext(("", None)) if args.stand_only else capture_process(robot, events)
     )
     with source as (endpoint, child):
-        env["_IRMV_XR_ENDPOINT"] = endpoint
+        worker_env = {
+            "_IRMV_DDS_WORKER": "1",
+            "_IRMV_XR_ENDPOINT": endpoint,
+            "_IRMV_EVENT_PATH": str(events.path),
+        }
         if child:
-            env["_IRMV_XR_PID"] = str(child.pid)
-        env["_IRMV_EVENT_PATH"] = str(events.path)
+            worker_env["_IRMV_XR_PID"] = str(child.pid)
+        env = None
+        if launcher:
+            env = dict(os.environ, **worker_env)
+            env.pop("IRMV_DDS_LAUNCHER")
+        else:
+            for key in ("IRMV_SDK_DDS_GENERATED", "CYCLONEDDS_HOME", "CYCLONEDDS_URI"):
+                if key in os.environ:
+                    worker_env[key] = os.environ[key]
+            prefix.extend(f"{key}={value}" for key, value in worker_env.items())
         with subprocess.Popen(
-            [launcher, sys.executable, "-m", "irmv_teleop.cli", *argv],
+            [*prefix, sys.executable, "-m", "irmv_teleop.cli", *argv],
             env=env,
             stdout=output,
         ) as worker:
@@ -127,9 +178,7 @@ def _run(argv, args, output):
         shared_path=os.environ.get("_IRMV_EVENT_PATH") if worker else None,
     ) as events:
         try:
-            if worker and not os.path.samefile(
-                "/proc/self/ns/net", "/run/netns/irmv-dds"
-            ):
+            if worker and not os.path.samefile("/proc/self/ns/net", _DDS_NAMESPACE):
                 raise RuntimeError("DDS launcher did not enter irmv-dds")
             if not worker:
                 fields = {}
@@ -147,20 +196,23 @@ def _run(argv, args, output):
                     f"{args.command} started",
                     **fields,
                 )
-            if (
-                args.command == "producer"
-                and not worker
-                and os.getenv("IRMV_DDS_LAUNCHER")
-            ):
-                return _isolated(
-                    os.environ["IRMV_DDS_LAUNCHER"], argv, args, events, output
-                )
+            if args.command == "producer" and not worker:
+                launcher = os.getenv("IRMV_DDS_LAUNCHER")
+                if args.config is None:
+                    prefix = Path(os.getenv("IRMV_PREFIX") or "/opt/irmv")
+                    args.config = Path(
+                        os.getenv("IRMV_CONFIG") or prefix / "etc/irmv/run.json"
+                    )
+                    argv = [*argv, "--config", str(args.config)]
+                if args.real or launcher:
+                    return _isolated(launcher, argv, args, events, output)
             options = vars(args).copy()
             options.pop("command")
             options.pop("log_format")
             if args.command == "producer":
                 from .sdk_producer import run_producer
 
+                options.pop("real")
                 result = run_producer(
                     **options,
                     events=events,
