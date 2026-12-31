@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import json
 import os
+import select
 from pathlib import Path
 import subprocess
 import sys
@@ -95,6 +96,9 @@ def _compatible(path, robot):
                 if not (
                     source == name
                     and valid([p, r, scale], (3,))
+                    and p >= 0
+                    and r >= 0
+                    and (p > 0 or r > 0)
                     and scale > 0
                     and valid(offset, (3,))
                     and valid(quat, (4,))
@@ -142,6 +146,19 @@ def ensure_calibration(robot, *, force=False, height=None, events=None):
     return path
 
 
+def _x_edges(sdk):
+    # Before the first left-controller packet both the button and pose are zero.
+    released = False
+    while True:
+        if not any(sdk.get_left_controller_pose()[3:]):
+            released = False
+            yield False
+            continue
+        pressed = bool(sdk.get_X_button())
+        yield released and pressed
+        released = not pressed
+
+
 def _capture(endpoint, path):
     with zmq.Context() as context, context.socket(zmq.PUSH) as socket:
         socket.linger = 500
@@ -153,7 +170,7 @@ def _capture(endpoint, path):
         try:
             rt = Retargeter(RobotModel(), path)
             device = PicoInput()
-            previous = bool(device.sdk.get_X_button())
+            x_edges = _x_edges(device.sdk)
             socket.send_json({"event": "ready"})
             active = False
             start = seq = 0
@@ -164,13 +181,11 @@ def _capture(endpoint, path):
             available = None
             while True:
                 stage = "XR read"
-                x = bool(device.sdk.get_X_button())
-                if x and not previous:
+                if next(x_edges):
                     active = not active
                     start = time.time_ns()
                     first = True
                     socket.send_json({"event": "start" if active else "pause"})
-                previous = x
                 frame = device.read(fresh_only=True)
                 if frame is None:
                     if device.body_status == "unavailable" and available is not False:
@@ -245,6 +260,7 @@ def capture_process(robot, events):
         endpoint = f"ipc://{folder}/xr"
         child = subprocess.Popen(
             [sys.executable, "-m", __name__, endpoint, str(path)],
+            stdout=sys.stderr,
             start_new_session=True,
         )
         try:
@@ -261,8 +277,11 @@ def capture_process(robot, events):
 
 class LiveStream(MotionStream):
     def __init__(self, robot, endpoint, child, events):
-        super().__init__(robot, track_freshness=True, pico_after_ns=time.time_ns())
+        super().__init__(robot, pico_after_ns=time.time_ns())
         self.child = child
+        self.publisher_fd = None
+        if child is None:
+            self.publisher_fd = os.pidfd_open(int(os.environ["_IRMV_XR_PID"]))
         self.events = events
         self.failure = None
         self.ready = threading.Event()
@@ -323,6 +342,11 @@ class LiveStream(MotionStream):
     def check(self):
         if self.failure:
             raise RuntimeError(f"PICO stream: {self.failure}") from self.failure
+        if (
+            self.publisher_fd is not None
+            and select.select([self.publisher_fd], [], [], 0)[0]
+        ):
+            raise RuntimeError("PICO publisher exited during isolated deployment")
         if self.child and self.child.poll() is not None:
             raise RuntimeError(
                 f"PICO publisher exited with status {self.child.returncode}"
@@ -331,6 +355,8 @@ class LiveStream(MotionStream):
     def close(self):
         self.stop.set()
         self.receiver.join(timeout=2)
+        if self.publisher_fd is not None:
+            os.close(self.publisher_fd)
         super().close()
 
 

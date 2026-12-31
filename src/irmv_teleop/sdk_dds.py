@@ -119,7 +119,9 @@ def _load_manifest(root: Path) -> dict[str, Any]:
         )
     topics = document.get("topics")
     if not isinstance(topics, dict):
-        raise SdkDdsUnavailable(f"generated endpoint manifest in {manifest} has no topics")
+        raise SdkDdsUnavailable(
+            f"generated endpoint manifest in {manifest} has no topics"
+        )
     for role, (constant, _) in _ENDPOINT_ROLES.items():
         if constant not in topics:
             raise SdkDdsUnavailable(
@@ -178,7 +180,9 @@ def _validate_binding_metadata(version: str, canonical: Path) -> None:
         )
     spec = importlib.util.find_spec("cyclonedds")
     if spec is None or not spec.submodule_search_locations:
-        raise SdkDdsUnavailable("the cyclonedds Python package has no importable location")
+        raise SdkDdsUnavailable(
+            "the cyclonedds Python package has no importable location"
+        )
     package_dir = Path(next(iter(spec.submodule_search_locations)))
     library_py = package_dir / "__library__.py"
     if not library_py.is_file():
@@ -209,9 +213,7 @@ def _validate_binding_metadata(version: str, canonical: Path) -> None:
         )
     recorded = values.get("library_path")
     if not isinstance(recorded, str):
-        raise SdkDdsUnavailable(
-            f"{library_py} does not record a native library path"
-        )
+        raise SdkDdsUnavailable(f"{library_py} does not record a native library path")
     if Path(recorded).expanduser().resolve() != canonical:
         raise SdkDdsUnavailable(
             f"the installed cyclonedds binding selects {recorded}, not the "
@@ -273,7 +275,9 @@ def _verify_loaded_binding(canonical: Path) -> None:
     try:
         import cyclonedds.internal as internal
     except ImportError as error:  # pragma: no cover - depends on provisioning
-        raise SdkDdsUnavailable("the cyclonedds binding could not be imported") from error
+        raise SdkDdsUnavailable(
+            "the cyclonedds binding could not be imported"
+        ) from error
     handle = getattr(internal.DDS, "_dll_handle", None)
     name = getattr(handle, "_name", None)
     if not name:
@@ -522,8 +526,7 @@ def open_sdk_dds(
             roles[role] = endpoint
         for role in _READER_ROLES:
             readers[role] = DataReader(
-                participant,
-                topics[role], qos=_endpoint_qos(roles[role])
+                participant, topics[role], qos=_endpoint_qos(roles[role])
             )
         for role in _WRITER_ROLES:
             writers[role] = DataWriter(

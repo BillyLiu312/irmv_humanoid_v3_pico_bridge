@@ -404,4 +404,4 @@ PY
 
 echo "setup_sdk_dds: run the opt-in acceptance with"
 echo "  IRMV_SDK_SOURCE=$sdk_source IRMV_SDK_BUILD=$sdk_build \\"
-echo "  uv run --frozen python -m pytest -q tests/test_sdk_dds.py"
+echo "  .venv/bin/python -m pytest -q tests/test_sdk_dds.py"

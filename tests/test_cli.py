@@ -3,7 +3,7 @@ import pytest
 from irmv_teleop.cli import main
 
 
-def test_stand_only_without_xr(tmp_path, monkeypatch, policy_path, capsys):
+def test_stand_only_without_xr(tmp_path, monkeypatch, policy_path, capfd):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     assert (
@@ -22,7 +22,7 @@ def test_stand_only_without_xr(tmp_path, monkeypatch, policy_path, capsys):
         )
         == 0
     )
-    assert json.loads(capsys.readouterr().out)["physics_steps"] == 20
+    assert json.loads(capfd.readouterr().out)["physics_steps"] == 20
     assert not (tmp_path / "irmv-teleop/calibration.json").exists()
 
 

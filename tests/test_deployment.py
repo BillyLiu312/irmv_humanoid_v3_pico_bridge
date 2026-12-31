@@ -41,6 +41,18 @@ def config(tmp_path, geometry, monkeypatch):
     return run, model, save
 
 
+@pytest.mark.parametrize("domain", ["any", "17", "18"])
+def test_domain_must_apply_to_selected_interface(config, monkeypatch, domain):
+    run, model, load = config
+    uri = f'<CycloneDDS><Domain id="{domain}"><General><Interfaces><NetworkInterface name="lo"/></Interfaces></General></Domain></CycloneDDS>'
+    monkeypatch.setenv("CYCLONEDDS_URI", uri)
+    if domain == "18":
+        with pytest.raises(ValueError, match="dds.domain"):
+            load()
+    else:
+        assert load().domain == 17
+
+
 def test_deployment(config, geometry):
     run, model, load = config
     deployment = load()

@@ -62,23 +62,19 @@ def test_upstream_observation_layout_and_action_feedback(robot, clip):
     )
 
 
-def test_online_time_window_and_disconnect_hold(robot, clip):
+def test_online_window_retires_instead_of_replaying_stale_pose(robot, clip):
     stream = MotionStream(robot)
     origin = 1_000_000_000_000
     for f in range(14):
         stamp = origin + f * 20_000_000
-        stream.append(clip.payload(f, stamp), stamp)
-    window = stream.sample(origin + 13 * 20_000_000)
+        stream.append(clip.payload(f, stamp), stamp, stamp)
+    _, window = stream.fresh_sample(stamp, stamp)
     np.testing.assert_array_equal(
         window.timestamps_ns[0] - origin, np.arange(12) * 20_000_000
     )
     np.testing.assert_allclose(window.joint_pos[0], clip.q[:12], atol=1e-6)
     assert stream.delay_s == pytest.approx(0.24)
-    held = stream.sample(origin + 3_000_000_000)
-    np.testing.assert_allclose(
-        held.joint_pos[0], np.repeat(clip.q[13:14], 12, axis=0), atol=1e-6
-    )
-    np.testing.assert_array_equal(held.joint_vel, 0)
+    assert stream.fresh_sample(stamp + 150_000_000, stamp + 150_000_000)[1] is None
     malformed = clip.payload(14, origin + 280_000_000)
     malformed["joint_names"] = list(reversed(robot.names))
     with pytest.raises(ValueError, match="policy order"):

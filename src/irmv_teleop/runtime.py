@@ -51,7 +51,7 @@ def run_sim(*, policy, motion, stand_only, viewer, seconds, events):
     io = MuJoCoRobotIO(robot)
     reset = Event()
     ticks = frame = 0
-    timed_ticks = round(seconds * 50) if seconds else None
+    timed_ticks = max(1, round(seconds * 50)) if seconds else None
     if clip and (len(clip) < 13 or (timed_ticks and timed_ticks > len(clip) - 12)):
         raise ValueError(
             "Motion too short for requested ticks plus 12-frame comparison window"

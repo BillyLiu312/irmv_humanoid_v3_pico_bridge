@@ -55,7 +55,9 @@ def _text64(text: str):
     raw = text.encode("ascii")
     if len(raw) > 64:
         raise ValueError(f"text does not fit Text64: {text!r}")
-    return _wire().Text64(count=len(raw), bytes=raw.decode("ascii") + "\x00" * (64 - len(raw)))
+    return _wire().Text64(
+        count=len(raw), bytes=raw.decode("ascii") + "\x00" * (64 - len(raw))
+    )
 
 
 def _decode_text(value) -> str:
@@ -194,8 +196,8 @@ def _run(tmp_path: Path, monkeypatch, source: Path, build: Path):
 
     dds_uri = tmp_path / "cyclonedds.xml"
     dds_uri.write_text(
-        "<CycloneDDS><Domain id=\"any\"><General><Interfaces>"
-        "<NetworkInterface name=\"lo\"/></Interfaces></General></Domain></CycloneDDS>\n",
+        '<CycloneDDS><Domain id="any"><General><Interfaces>'
+        '<NetworkInterface name="lo"/></Interfaces></General></Domain></CycloneDDS>\n',
         encoding="utf-8",
     )
     child_env = dict(os.environ)
@@ -229,9 +231,7 @@ def _run(tmp_path: Path, monkeypatch, source: Path, build: Path):
         monkeypatch.setenv("CYCLONEDDS_URI", f"file://{dds_uri}")
         from irmv_teleop.sdk_dds import open_sdk_dds
 
-        sdk = open_sdk_dds(
-            domain, observe_commands=True, observe_external_targets=True
-        )
+        sdk = open_sdk_dds(domain, observe_commands=True, observe_external_targets=True)
         global _WIRE
         _WIRE = sdk.types
         wire = sdk.types
@@ -239,7 +239,8 @@ def _run(tmp_path: Path, monkeypatch, source: Path, build: Path):
             "irmv.protocol.wire.ExternalTarget"
         )
         assert [
-            field.name for field in __import__("dataclasses").fields(wire.ExternalTarget)
+            field.name
+            for field in __import__("dataclasses").fields(wire.ExternalTarget)
         ] == [
             "protocol_version",
             "runtime_id",

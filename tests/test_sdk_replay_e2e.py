@@ -29,9 +29,7 @@ KEYS = {
     "exit": b"x",
 }
 READY = r"behavior=Ready runtime=Tracking "
-EXTERNAL = r"behavior=External runtime=Tracking "
 EXTERNAL_OWNED = r"behavior=External runtime=Tracking .*external=owned"
-REFUSED = r"external=refused"
 DAMPING = r"behavior=Damping runtime=Damping "
 
 pytestmark = pytest.mark.skipif(
@@ -257,35 +255,8 @@ def _events(path: Path) -> list[dict]:
     return result
 
 
-def _wait_event(path: Path, predicate, timeout_s: float) -> list[dict]:
-    deadline = time.monotonic() + timeout_s
-    events = []
-    while time.monotonic() < deadline:
-        events = _events(path)
-        if any(predicate(event) for event in events):
-            return events
-        time.sleep(0.02)
-    return events
-
-
-def _trace_records(path: Path) -> list[dict]:
-    result = []
-    for line in _read(path).splitlines():
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict):
-            result.append(record)
-    return result
-
-
-def _enum_int(value) -> int:
-    return int(getattr(value, "value", value))
-
-
 class Observer:
-    """Independent DDS reader for the feed, commands and received state times."""
+    """Independent DDS reader for the feed and commands."""
 
     def __init__(self, domain: int):
         from irmv_teleop.sdk_dds import open_sdk_dds
@@ -296,7 +267,6 @@ class Observer:
         self._lock = threading.Lock()
         self._commands: list = []
         self._targets: list = []
-        self._states: list[tuple[int, object]] = []
         self._error: Exception | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -307,12 +277,9 @@ class Observer:
             try:
                 commands = self.dds.take_commands()
                 targets = self.dds.take_external_targets()
-                states = self.dds.take_states()
-                received = time.monotonic_ns()
                 with self._lock:
                     self._commands.extend(commands)
                     self._targets.extend(targets)
-                    self._states.extend((received, sample) for sample in states)
             except Exception as exc:
                 with self._lock:
                     self._error = exc
@@ -322,11 +289,6 @@ class Observer:
     def _check(self) -> None:
         if self._error is not None:
             raise AssertionError("DDS observation failed") from self._error
-
-    def state_records(self) -> list[tuple[int, object]]:
-        with self._lock:
-            self._check()
-            return list(self._states)
 
     def commands(self, *, producer_id: str | None = None) -> list:
         with self._lock:
@@ -354,9 +316,6 @@ class Observer:
                     or int(sample.stamp_us) * 1_000 > sent_after_ns
                 )
             ]
-
-    def states(self) -> list:
-        return [sample for _, sample in self.state_records()]
 
     def close(self) -> None:
         self._stop.set()
@@ -390,7 +349,7 @@ def _wait_feed(observer, producer_id: str, minimum: int, timeout_s: float):
 
 def _external_targets(trace: Path, producer_id: str) -> list[dict]:
     result = []
-    for record in _trace_records(trace):
+    for record in _events(trace):
         target = record.get("target")
         if not record.get("target_present") or not isinstance(target, dict):
             continue
@@ -638,7 +597,7 @@ def test_fixture_reaches_ready_with_true_sdk(tmp_path, sdk, domain):
         while time.monotonic() < deadline:
             adopted = [
                 record
-                for record in _trace_records(trace)
+                for record in _events(trace)
                 if record.get("target_present") and record.get("joint_count") == 25
             ]
             if adopted:

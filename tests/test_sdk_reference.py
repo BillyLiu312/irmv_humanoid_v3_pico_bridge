@@ -70,7 +70,7 @@ def _append_segment(
 
 
 def test_reference_status_distinguishes_x_pause_from_missing_frames(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         assert stream.reference_status(WALL0) == "no_frames"
         _append(stream, clip, 0, WALL0, MONO0, paused=True)
@@ -82,8 +82,19 @@ def test_reference_status_distinguishes_x_pause_from_missing_frames(robot, clip)
         stream.close()
 
 
+def test_suspended_consumer_retains_only_recent_window(robot, clip):
+    stream = MotionStream(robot)
+    for seq in range(80):
+        stamp = WALL0 + seq * DT_NS
+        stream.append(clip.payload(seq % 14, stamp) | {"seq": seq + 1}, stamp, stamp)
+    assert len(stream._timestamps_ns) <= 16
+    window = stream.fresh_sample(stamp, stamp)[1]
+    assert window is not None
+    assert window.timestamps_ns[0][0] == stamp - 13 * DT_NS
+
+
 def test_fresh_sample_requires_a_bracketed_window(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         assert stream.fresh_sample(WALL0, MONO0) == (0, None)
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
@@ -103,7 +114,7 @@ def test_fresh_sample_requires_a_bracketed_window(robot, clip):
 
 
 def test_fresh_sample_returns_twelve_real_frames_from_a_bracketed_window(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         generation, sample = stream.fresh_sample(
@@ -122,7 +133,7 @@ def test_fresh_sample_returns_twelve_real_frames_from_a_bracketed_window(robot, 
 
 
 def test_duplicate_frames_do_not_prolong_freshness(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         last_wall = WALL0 + 13 * DT_NS
@@ -148,7 +159,7 @@ def test_duplicate_frames_do_not_prolong_freshness(robot, clip):
 
 
 def test_paused_frames_immediately_retire_and_need_a_new_window(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         _append(
@@ -195,7 +206,7 @@ def test_paused_frames_immediately_retire_and_need_a_new_window(robot, clip):
 
 
 def test_gap_at_timeout_retires_the_segment_before_the_next_tick(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         wall1 = WALL0 + 2_000_000_000
@@ -234,7 +245,7 @@ def test_gap_at_timeout_retires_the_segment_before_the_next_tick(robot, clip):
 
 
 def test_reset_reference_counter_needs_a_fresh_bracketed_segment(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         wall1 = WALL0 + 2_000_000_000
@@ -273,7 +284,7 @@ def test_reset_reference_counter_needs_a_fresh_bracketed_segment(robot, clip):
 
 
 def test_reference_ready_agrees_with_fresh_sample(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         now, mono = WALL0 + 280_000_000, MONO0 + 280_000_000
@@ -291,7 +302,7 @@ def test_reference_ready_agrees_with_fresh_sample(robot, clip):
 
 
 def test_reference_guard_validates_generation_and_window(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         now, mono = WALL0 + 280_000_000, MONO0 + 280_000_000
@@ -313,43 +324,8 @@ def test_reference_guard_validates_generation_and_window(robot, clip):
         stream.close()
 
 
-def test_legacy_stream_keeps_paused_hold_frames(robot, clip):
-    stream = MotionStream(robot)
-    try:
-        _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
-        held_wall = WALL0 + 13 * DT_NS
-        for k in range(1, 15):
-            _append(
-                stream,
-                clip,
-                13,
-                held_wall + k * DT_NS,
-                MONO0 + (13 + k) * DT_NS,
-                seq=13 + k,
-                paused=True,
-            )
-        # The legacy sim/replay path must still ingest paused holds verbatim.
-        assert stream.latest_timestamp_ns == held_wall + 14 * DT_NS
-        assert stream.reference_generation == 0
-        window = stream.sample(held_wall + 15 * DT_NS)
-        np.testing.assert_allclose(
-            window.joint_pos[0],
-            np.repeat(clip.q[13:14], 12, axis=0),
-            atol=1e-6,
-        )
-        with pytest.raises(RuntimeError, match="track_freshness"):
-            stream.fresh_sample(WALL0 + 280_000_000, MONO0 + 280_000_000)
-        with pytest.raises(RuntimeError, match="track_freshness"):
-            stream.reference_ready(WALL0 + 280_000_000, MONO0 + 280_000_000)
-        with pytest.raises(RuntimeError, match="track_freshness"):
-            with stream.reference_guard(0, WALL0 + 280_000_000, MONO0 + 280_000_000):
-                pass
-    finally:
-        stream.close()
-
-
 def test_strict_ingest_rejects_absent_seq_without_extending_freshness(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         last_mono = MONO0 + 13 * DT_NS
@@ -376,7 +352,7 @@ def test_strict_ingest_rejects_absent_seq_without_extending_freshness(robot, cli
 def test_strict_ingest_rejects_invalid_seq_without_resetting_segment(
     robot, clip, bad_seq
 ):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         with pytest.raises(ValueError, match="seq"):
@@ -402,7 +378,7 @@ def test_strict_ingest_rejects_invalid_seq_without_resetting_segment(
 
 
 def test_strict_ingest_drops_stale_queued_publication(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         last_mono = MONO0 + 13 * DT_NS
@@ -428,7 +404,7 @@ def test_strict_ingest_drops_stale_queued_publication(robot, clip):
 
 
 def test_far_future_publication_cannot_poison_the_watermark(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         # Arrives at WALL0+300 ms but claims a publication ten seconds ahead.
@@ -470,7 +446,7 @@ def test_far_future_publication_cannot_poison_the_watermark(robot, clip):
 
 
 def test_strict_ingest_requires_new_publication_after_retirement(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         last_mono = MONO0 + 13 * DT_NS
@@ -541,7 +517,7 @@ def test_strict_ingest_requires_new_publication_after_retirement(robot, clip):
 
 @pytest.mark.parametrize("first_frame", [False, True])
 def test_retirement_cutoff_rejects_queued_publication(robot, clip, first_frame):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         last_mono = MONO0 + 13 * DT_NS
@@ -588,7 +564,7 @@ def test_retirement_cutoff_rejects_queued_publication(robot, clip, first_frame):
 
 
 def test_stale_first_frame_cannot_reset_active_segment(robot, clip):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         # Publication at WALL0+300 ms received only at WALL0+700 ms.
@@ -614,7 +590,7 @@ def test_stale_first_frame_cannot_reset_active_segment(robot, clip):
 
 @pytest.mark.parametrize("missing", ["publish_t_ns", "seq"])
 def test_malformed_paused_metadata_does_not_retire(robot, clip, missing):
-    stream = MotionStream(robot, track_freshness=True)
+    stream = MotionStream(robot)
     try:
         _append_segment(stream, clip, wall0=WALL0, mono0=MONO0)
         with pytest.raises(ValueError, match=missing):

@@ -155,7 +155,15 @@ def scene_path() -> Path:
     source = (DESCRIPTION / "irmv_v3_fixed_neck.urdf").read_bytes()
     urdf = ET.fromstring(source)
     digest = sha256(source)
-    for filename in sorted({mesh.get("filename") for mesh in urdf.iter("mesh")}):
+    meshes = sorted({mesh.get("filename") for mesh in urdf.iter("mesh")})
+    modified = subprocess.run(
+        ["git", "diff", "--quiet", revision, "--", "irmv_v3_fixed_neck.urdf", *meshes],
+        cwd=DESCRIPTION,
+    )
+    if modified.returncode:
+        raise ValueError("Robot description files differ from the pinned revision")
+    digest.update(bytes(DESCRIPTION))
+    for filename in meshes:
         digest.update((DESCRIPTION / filename).read_bytes())
     cache = ROOT / "artifacts" / PROFILE / mujoco.__version__
     path = cache / (digest.hexdigest() + ".xml")

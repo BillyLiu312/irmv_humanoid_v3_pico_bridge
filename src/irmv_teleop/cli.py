@@ -55,7 +55,7 @@ def _parse(argv):
     return parser.parse_args(argv)
 
 
-def _isolated(launcher, argv, args, events):
+def _isolated(launcher, argv, args, events, output):
     from .deployment import load_deployment
     from .publish import capture_process
     from .robot import Robot
@@ -70,9 +70,13 @@ def _isolated(launcher, argv, args, events):
     )
     with source as (endpoint, child):
         env["_IRMV_XR_ENDPOINT"] = endpoint
+        if child:
+            env["_IRMV_XR_PID"] = str(child.pid)
         env["_IRMV_EVENT_PATH"] = str(events.path)
         with subprocess.Popen(
-            [launcher, sys.executable, "-m", "irmv_teleop.cli", *argv], env=env
+            [launcher, sys.executable, "-m", "irmv_teleop.cli", *argv],
+            env=env,
+            stdout=output,
         ) as worker:
             try:
                 while worker.poll() is None:
@@ -97,6 +101,20 @@ def _isolated(launcher, argv, args, events):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = _parse(argv)
+    if args.log_format != "json":
+        return _run(argv, args, None)
+    # Reserve stdout for the result even when native XR or viewer code writes to fd 1.
+    sys.stdout.flush()
+    with os.fdopen(os.dup(1), "w") as output:
+        os.dup2(2, 1)
+        try:
+            return _run(argv, args, output)
+        finally:
+            sys.stdout.flush()
+            os.dup2(output.fileno(), 1)
+
+
+def _run(argv, args, output):
     worker = args.command == "producer" and os.getenv("_IRMV_DDS_WORKER") == "1"
     with EventLog(
         json_mode=args.log_format == "json",
@@ -128,7 +146,9 @@ def main(argv=None):
                 and not worker
                 and os.getenv("IRMV_DDS_LAUNCHER")
             ):
-                return _isolated(os.environ["IRMV_DDS_LAUNCHER"], argv, args, events)
+                return _isolated(
+                    os.environ["IRMV_DDS_LAUNCHER"], argv, args, events, output
+                )
             options = vars(args).copy()
             options.pop("command")
             options.pop("log_format")
@@ -152,7 +172,7 @@ def main(argv=None):
                 )
                 result = dict(status="PASS", calibration=str(path))
             if args.log_format == "json":
-                print(json.dumps(result))
+                print(json.dumps(result), file=output)
             return (
                 0
                 if result["status"] == "PASS"

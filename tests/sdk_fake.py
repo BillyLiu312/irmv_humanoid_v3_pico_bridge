@@ -120,6 +120,7 @@ import time
 import os
 def init(): pass
 def close(): pass
+def get_left_controller_pose(): return [0]*6+[1]
 def get_X_button(): return Path('x').exists()
 def is_body_data_available():
     if Path('die').exists(): os._exit(23)

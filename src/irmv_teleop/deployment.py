@@ -18,7 +18,7 @@ class Deployment:
     limits: np.ndarray
 
 
-def _uri(interface):
+def _uri(interface, domain):
     if not isinstance(interface, str) or not interface.strip():
         raise ValueError("Invalid dds.interface")
     uri = os.getenv("CYCLONEDDS_URI")
@@ -33,11 +33,18 @@ def _uri(interface):
             raise ValueError(
                 "Unable to verify CYCLONEDDS_URI against run.json"
             ) from exc
-        devices = list(root.iter("NetworkInterface"))
+        domains = root.findall("Domain")
+        if (
+            root.tag != "CycloneDDS"
+            or len(domains) != 1
+            or domains[0].get("id") not in ("any", str(domain))
+        ):
+            raise ValueError("CYCLONEDDS_URI must select dds.domain or any")
+        devices = domains[0].findall("General/Interfaces/NetworkInterface")
         if (
             len(devices) != 1
             or devices[0].get("name") != interface
-            or devices[0].get("autodetermine") == "true"
+            or devices[0].get("autodetermine", "false").lower() != "false"
         ):
             raise ValueError("CYCLONEDDS_URI conflicts with dds.interface")
         return uri
@@ -112,5 +119,9 @@ def load_deployment(config: Path, robot) -> Deployment:
     if type(domain) is not int or not 0 <= domain <= 230:
         raise ValueError("Invalid DDS domain")
     return Deployment(
-        list(joints), domain, _uri(run["dds"]["interface"]), target, np.asarray(limits)
+        list(joints),
+        domain,
+        _uri(run["dds"]["interface"], domain),
+        target,
+        np.asarray(limits),
     )

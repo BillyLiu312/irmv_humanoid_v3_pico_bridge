@@ -20,7 +20,7 @@ def test_matching_geometry_reuses_calibration(saved, robot):
 
 
 @pytest.mark.parametrize(
-    "kind", ["missing", "corrupt", "synthetic", "geometry", "table"]
+    "kind", ["missing", "corrupt", "synthetic", "geometry", "table", "disabled"]
 )
 def test_unusable_calibration_needs_terminal(kind, saved, geometry, monkeypatch):
     obj = json.loads(saved.read_text())
@@ -33,6 +33,8 @@ def test_unusable_calibration_needs_terminal(kind, saved, geometry, monkeypatch)
             obj["irmv_calibration"]["synthetic"] = True
         if kind == "geometry":
             obj["irmv_calibration"]["robot_model_sha256"] = "other"
+        if kind == "disabled":
+            obj["ik_match_table1"]["pelvis"][1:3] = [0, 0]
         if kind == "table":
             obj.pop("ik_match_table1")
         saved.write_text(json.dumps(obj))
@@ -57,10 +59,49 @@ def test_cancel_preserves_calibration(saved, geometry, monkeypatch, failure):
     assert saved.read_bytes() == original
 
 
+def test_held_x_during_asynchronous_connection_needs_release():
+    class Controller:
+        pose = [0] * 7
+        pressed = False
+
+        def get_left_controller_pose(self):
+            return self.pose
+
+        def get_X_button(self):
+            return self.pressed
+
+    pad = Controller()
+    edges = publish._x_edges(pad)
+    assert not next(edges)
+    pad.pose[-1] = 1
+    pad.pressed = True
+    assert not next(edges)
+    pad.pressed = False
+    assert not next(edges)
+    pad.pressed = True
+    assert next(edges)
+    assert not next(edges)
+
+
+def test_worker_detects_publisher_death_before_host_cleanup(
+    saved, geometry, monkeypatch
+):
+    with publish.capture_process(geometry, None) as (endpoint, child):
+        monkeypatch.setenv("_IRMV_XR_PID", str(child.pid))
+        stream = publish.LiveStream(geometry, endpoint, None, None)
+        try:
+            child.kill()
+            child.wait(timeout=3)
+            with pytest.raises(RuntimeError, match="publisher exited"):
+                stream.check()
+        finally:
+            stream.close()
+
+
 def test_gap_vs_child_exit(saved, geometry, monkeypatch, tmp_path):
     # A real subprocess with a headset binding that initializes but has no tracking.
     (tmp_path / "xrobotoolkit_sdk.py").write_text(
-        "def init(): pass\ndef close(): pass\ndef is_body_data_available(): return False\ndef get_X_button(): return False\n"
+        "def init(): pass\ndef close(): pass\ndef is_body_data_available(): return False\ndef get_X_button(): return False\ndef get_left_controller_pose(): return [0]*7\n"
     )
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     with publish.live_reference(geometry) as stream:

@@ -9,8 +9,7 @@ description = "IRMV V3 PICO teleoperation and lockstep simulation"
 requires-python = ">=3.10,<3.13"
 dependencies = [
   "numpy>=2.2,<3", "scipy>=1.15", "mujoco==3.11.0", "onnxruntime==1.23.2",
-  "pyyaml", "pyzmq", "loguru", "mink", "qpsolvers[daqp]", "rich",
-  "mjviser", "tyro", "loop-rate-limiters",
+  "pyzmq", "loguru", "mink", "qpsolvers[daqp]", "rich", "mjviser",
   "mjhub @ git+https://github.com/EGalahad/mjhub.git@f118fae0e54aeb3484a9f576658217528427042b",
 ]
 

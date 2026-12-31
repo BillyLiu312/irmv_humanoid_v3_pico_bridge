@@ -425,6 +425,17 @@ def test_no_publication_without_fresh_state_or_reference(layout):
     assert resumed
 
 
+def test_persistent_mismatch_reports_one_incident(layout):
+    producer, transport, _, clock, _, logs = make_producer(layout)
+    for seq in range(1, 6):
+        clock.advance(20_000_000)
+        ingest(producer, transport, make_state(layout, seq, layout_id="0" * 64))
+    assert [item["reason"] for item in logs if item["event"] == "stream_paused"] == [
+        "layout_mismatch"
+    ]
+    assert not transport.targets
+
+
 def test_invalid_or_mismatched_feedback_never_publishes(layout):
     producer, transport, _, _, _, _ = make_producer(layout)
     transport.states.append(make_state(layout, 10, imu_valid=False))
@@ -755,7 +766,7 @@ def test_stand_waits_for_new_x_then_aligns_yaw_before_live_inference(robot):
 
     layout = JointLayout.from_names(robot.names, robot.names)
     clock, transport = FakeClock(), FakeTransport()
-    stream = MotionStream(robot, track_freshness=True, pico_after_ns=clock.wall)
+    stream = MotionStream(robot, pico_after_ns=clock.wall)
     reference = StandReference(robot, dict(zip(robot.names, robot.q0)), stream)
     producer = Producer(robot, layout, transport, reference, clock=clock)
     pose = robot.default_qpos.copy()
@@ -843,7 +854,6 @@ def test_live_reference_hold(layout, interrupt):
     stand.last_sent_generation = 1
     producer.reference = stand
     stream.activation = (123, 0)
-    stream.diagnostics = lambda: {}
     stream.reference_status = lambda now: "buffering"
 
     @contextmanager

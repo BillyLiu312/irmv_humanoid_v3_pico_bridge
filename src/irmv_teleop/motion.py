@@ -155,18 +155,14 @@ class MotionStream(RealtimeMotionBuffer):
     def __init__(
         self,
         robot,
-        connect=None,
         tolerance_s=0.04,
-        track_freshness=False,
         *,
         pico_after_ns=None,
     ):
         self.expected_joints, self.expected_bodies = robot.names, robot.bodies
-        self.track_freshness = bool(track_freshness)
         self._pico_after_ns = pico_after_ns
         self._pico_start_ns = None
         self._pause_count = 0
-        # Freshness state must exist before super().__init__ can start the ZMQ thread.
         self._reference_lock = threading.Lock()
         self._reference_generation = 0
         self._reference_segment_active = False
@@ -178,7 +174,6 @@ class MotionStream(RealtimeMotionBuffer):
         super().__init__(
             robot.cfg,
             range(-1, 11),
-            motion_zmq_connect=connect,
             dt_s=0.02,
             tolerance_s=tolerance_s,
             root_body_name=robot.root_body,
@@ -193,10 +188,7 @@ class MotionStream(RealtimeMotionBuffer):
             joint_names=joint_names, body_names=body_names
         )
 
-    def _RealtimeMotionBuffer__append_payload(
-        self, payload, recv_time_ns=None, monotonic_ns=None
-    ):
-        # Validate the network receiver path as well as deterministic test injection.
+    def append(self, payload, received_ns=None, monotonic_ns=None):
         if isinstance(payload, (str, bytes)):
             payload = json.loads(payload)
         if payload.get("joint_names") != self.expected_joints:
@@ -215,12 +207,6 @@ class MotionStream(RealtimeMotionBuffer):
         norm = np.linalg.norm(payload["body_quat_w"], axis=-1)
         if not np.allclose(norm, 1.0, atol=0.01):
             raise ValueError("Invalid stream unit quaternion")
-        if not self.track_freshness:
-            # Legacy sim/replay path: paused holds and duplicate timestamps stay
-            # observable exactly as the pinned upstream buffer recorded them.
-            return super()._RealtimeMotionBuffer__append_payload(
-                payload, recv_time_ns=recv_time_ns
-            )
         monotonic_ns = (
             time.monotonic_ns() if monotonic_ns is None else int(monotonic_ns)
         )
@@ -230,7 +216,7 @@ class MotionStream(RealtimeMotionBuffer):
             seq = _strict_reference_seq(payload.get("seq"))
             publish_ns = _strict_reference_publish_ns(payload.get("publish_t_ns"))
             received_wall_ns = (
-                int(recv_time_ns) if recv_time_ns is not None else time.time_ns()
+                int(received_ns) if received_ns is not None else time.time_ns()
             )
             if abs(received_wall_ns - publish_ns) >= self.REFERENCE_TIMEOUT_NS:
                 # Stale or far-future queued packet: its publication stamp is not
@@ -292,19 +278,15 @@ class MotionStream(RealtimeMotionBuffer):
                 # Duplicate or out-of-order frame: do not extend freshness.
                 return
             super()._RealtimeMotionBuffer__append_payload(
-                payload, recv_time_ns=recv_time_ns
+                payload, recv_time_ns=received_wall_ns
             )
+            # The consumer may be frozen or waiting for SDK feedback indefinitely.
+            self.cleanup(received_wall_ns - self._history_ns - 40_000_000)
             self._reference_paused = False
             self._reference_segment_active = True
             self._last_reference_monotonic_ns = monotonic_ns
             self._last_reference_seq = seq
             self._last_reference_publish_ns = publish_ns
-
-    def append(self, payload, received_ns=None, monotonic_ns=None):
-        # The upstream receiver uses this same parser; name is private in pinned commit.
-        self._RealtimeMotionBuffer__append_payload(
-            payload, recv_time_ns=received_ns, monotonic_ns=monotonic_ns
-        )
 
     @property
     def reference_generation(self):
@@ -337,10 +319,6 @@ class MotionStream(RealtimeMotionBuffer):
         window is only valid when frames bracket every requested timestamp, so
         buffer edge holds never count as a fresh segment.
         """
-        if not self.track_freshness:
-            raise RuntimeError(
-                "fresh_sample requires MotionStream(track_freshness=True)"
-            )
         now = int(now_ns)
         monotonic = int(monotonic_ns)
         with self._reference_lock:
@@ -352,21 +330,8 @@ class MotionStream(RealtimeMotionBuffer):
 
     def reference_ready(self, now_ns: int, monotonic_ns: int) -> tuple[int, bool]:
         """Validate the window without allocating samples, sharing freshness state."""
-        if not self.track_freshness:
-            raise RuntimeError(
-                "reference_ready requires MotionStream(track_freshness=True)"
-            )
         with self._reference_lock:
             return self._reference_window_ready_locked(int(now_ns), int(monotonic_ns))
-
-    def diagnostics(self):
-        with self._reference_lock:
-            return dict(
-                reference_seq=self._last_reference_seq,
-                publish_ns=self._last_reference_publish_ns,
-                generation=self._reference_generation,
-                pico_start_ns=self._pico_start_ns,
-            )
 
     @property
     def activation(self):
@@ -400,10 +365,6 @@ class MotionStream(RealtimeMotionBuffer):
         self, generation: int, now_ns: int, monotonic_ns: int
     ) -> Iterator[bool]:
         """Hold the reference lock across the block while validating identity."""
-        if not self.track_freshness:
-            raise RuntimeError(
-                "reference_guard requires MotionStream(track_freshness=True)"
-            )
         expected_generation = int(generation)
         with self._reference_lock:
             current, ready = self._reference_window_ready_locked(
@@ -423,8 +384,6 @@ class MotionStream(RealtimeMotionBuffer):
                 self._retire_reference_locked(now_ns)
         if self._reference_paused or not self._reference_segment_active:
             return self._reference_generation, False
-        # Keep an extra interpolation bracket at the oldest requested timestamp.
-        self.cleanup(now_ns - self._history_ns - 40_000_000)
         offset_ns = now_ns - self._delay_ns
         first_ns = offset_ns + int(self._future_steps_ns[0])
         last_ns = offset_ns + int(self._future_steps_ns[-1])
@@ -454,16 +413,6 @@ class MotionStream(RealtimeMotionBuffer):
             timestamps_ns=times[None],
         )
 
-    def sample(self, now_ns=None):
-        now = time.time_ns() if now_ns is None else int(now_ns)
-        # Keep an extra interpolation bracket at the oldest requested timestamp.
-        self.cleanup(now - self._history_ns - 40_000_000)
-        times = now - self._delay_ns + self._future_steps_ns
-        return self._sample_window(times)
-
     def close(self):
-        self._motion_stream_stop.set()
-        if self._motion_stream_thread is not None:
-            self._motion_stream_thread.join(timeout=2)
-        if self._motion_stream_socket is not None:
-            self._motion_stream_socket.close(0)
+        with self._reference_lock:
+            self._retire_reference_locked(time.time_ns())

@@ -22,7 +22,6 @@ EXECUTION_PROTOCOL_VERSION = 4
 MAX_JOINTS = 64
 
 TARGET_PERIOD_US = 20_000
-REFERENCE_TIMEOUT_NS = 150_000_000
 FEEDBACK_TIMEOUT_NS = 100_000_000
 # One 260 ms reference window plus scheduling margin, never renewed by holds.
 MAX_HOLD_NS = 350_000_000
@@ -319,7 +318,6 @@ class Producer:
         policy_factory=None,
         logger=None,
         target_period_us=TARGET_PERIOD_US,
-        reference_timeout_ns=REFERENCE_TIMEOUT_NS,
         feedback_timeout_ns=FEEDBACK_TIMEOUT_NS,
         events=None,
         limits=None,
@@ -336,7 +334,6 @@ class Producer:
         self.logger = logger or self._default_logger
         self.target_period_us = int(target_period_us)
         self.target_period_ns = self.target_period_us * 1_000
-        self.reference_timeout_ns = int(reference_timeout_ns)
         self.feedback_timeout_ns = int(feedback_timeout_ns)
 
         self.io = _FeedbackIO()
@@ -684,7 +681,7 @@ class Producer:
     def _maybe_publish(self, now_mono):
         ready, reason = self._readiness(now_mono)
         if not ready:
-            if reason == "feedback_invalid" and self._pause_reason in (
+            if reason in ("no_state", "feedback_invalid") and self._pause_reason in (
                 "layout_mismatch",
                 "state_read_failed",
             ):
