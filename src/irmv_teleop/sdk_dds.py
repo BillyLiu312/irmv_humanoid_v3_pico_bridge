@@ -435,6 +435,31 @@ class SdkDds:
         gc.collect()
 
 
+def _decode_fault_chars(buffer, deserialize_kind, key_enabled):
+    # Match CycloneDDS 11.0.1's list of chars and signed-char ASCII range.
+    # Buffer.read (unlike read_bytes) rejects a truncated fixed-size field.
+    return list(buffer.read("256s", 256).decode("ascii"))
+
+
+def _patch_fault_text(wire: ModuleType) -> None:
+    """Batch the 64 x 256 fault characters carried by every RobotState."""
+    from cyclonedds.idl._machinery import ArrayMachine, CharMachine
+
+    # Patch only the generated Text256.bytes decoder, not ArrayMachine
+    # globally. Both final CDR layouts encode char[256] without a length.
+    idl = wire.Text256.__idl__
+    idl.populate()
+    for machine in (idl.v1_machine, idl.v2_machine):
+        field = machine.members_machines["bytes"]
+        if (
+            isinstance(field, ArrayMachine)
+            and isinstance(field.submachine, CharMachine)
+            and field.size == 256
+            and not field.add_size_header
+        ):
+            field.deserialize = _decode_fault_chars
+
+
 def open_sdk_dds(
     domain: int,
     *,
@@ -462,6 +487,7 @@ def open_sdk_dds(
     wire = _load_generated_wire(root)
     _verify_loaded_binding(canonical)
     _reject_loaded_native_mismatch(canonical)
+    _patch_fault_text(wire)
     endpoints = manifest["topics"]
 
     try:

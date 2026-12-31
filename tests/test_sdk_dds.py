@@ -27,6 +27,7 @@ import re
 import secrets
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -148,6 +149,29 @@ def _latest_state(sdk, latest=None, timeout_s: float = 5.0):
     raise AssertionError(f"no RobotState arrived within {timeout_s:.1f} s")
 
 
+def _check_fault_text(wire, state):
+    # Exercise both nested CDR decoders, including the last fixed-capacity
+    # slot. The decoded character lists must remain independent and writable.
+    state.faults.count = 1
+    first = state.faults.details[0].message
+    first.count = 5
+    first.bytes[:5] = list("fault")
+    state.faults.details[-1].message.bytes[-1] = "!"
+    for v2 in (False, True):
+        payload = state.serialize(use_version_2=v2)
+        decoded = wire.RobotState.deserialize(payload)
+        assert decoded == state
+        assert decoded.serialize(use_version_2=v2) == payload
+        decoded.faults.details[1].message.bytes[0] = "x"
+        assert decoded.faults.details[2].message.bytes[0] == "\x00"
+
+        text = first.serialize(use_version_2=v2)
+        with pytest.raises(struct.error):
+            wire.Text256.deserialize(text[:-1])
+        with pytest.raises(ValueError):
+            wire.Text256.deserialize(text[:-1] + b"\xff")
+
+
 def _run(tmp_path: Path, monkeypatch, source: Path, build: Path):
     runtime_binary = build / "robot_runtime"
     assert runtime_binary.is_file(), f"{runtime_binary} is missing"
@@ -263,6 +287,7 @@ def _run(tmp_path: Path, monkeypatch, source: Path, build: Path):
         assert baseline.feedback.joints[0].valid
         assert _decode_text(baseline.layout_id) == layout_id
         assert len(_id_bytes(baseline.runtime_id)) == 16
+        _check_fault_text(wire, baseline)
 
         producer_id = secrets.token_bytes(16)
         while producer_id == b"\x00" * 16:
