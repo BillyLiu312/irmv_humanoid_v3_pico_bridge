@@ -140,9 +140,13 @@ class MotionStream(RealtimeMotionBuffer):
 
     REFERENCE_TIMEOUT_NS = 150_000_000
 
-    def __init__(self, robot, connect=None, tolerance_s=0.04, track_freshness=False):
+    def __init__(
+        self, robot, connect=None, tolerance_s=0.04, track_freshness=False, *, pico_after_ns=None
+    ):
         self.expected_joints, self.expected_bodies = robot.names, robot.bodies
         self.track_freshness = bool(track_freshness)
+        self._pico_after_ns = pico_after_ns
+        self._pico_start_ns = None
         # Freshness state must exist before super().__init__ can start the ZMQ thread.
         self._reference_lock = threading.Lock()
         self._reference_generation = 0
@@ -241,10 +245,18 @@ class MotionStream(RealtimeMotionBuffer):
                 self._retire_reference_locked(received_wall_ns)
                 self._last_reference_publish_ns = publish_ns
                 return
-            self._reference_paused = False
             first_frame = _payload_flag(
                 payload.get("motion_first_frame", payload.get("first_frame", False))
             )
+            if self._pico_after_ns is not None:
+                start = _strict_integral(payload.get("pico_start_ns", 0), "pico_start_ns")
+                if not self._pico_after_ns < start <= publish_ns:
+                    return
+                if self._pico_start_ns is not None and start < self._pico_start_ns:
+                    return
+                # A new X activation starts a new window even if pause packets were lost.
+                first_frame = first_frame or start != self._pico_start_ns
+                self._pico_start_ns = start
             if first_frame:
                 # An explicit segment transition may use the frame carrying it,
                 # subject to the stale/publication checks above.
@@ -259,6 +271,7 @@ class MotionStream(RealtimeMotionBuffer):
             super()._RealtimeMotionBuffer__append_payload(
                 payload, recv_time_ns=recv_time_ns
             )
+            self._reference_paused = False
             self._reference_segment_active = True
             self._last_reference_monotonic_ns = monotonic_ns
             self._last_reference_seq = seq

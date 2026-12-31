@@ -720,6 +720,12 @@ class Producer:
         self.next_publish_ns = (
             scheduled if scheduled > completed else completed + self.target_period_ns
         )
+        if isinstance(self.reference, StandReference):
+            if self.last_sequence == 1:
+                self._emit("stand_reference", completed)
+            elif self.reference.live and self.reference.last_sent_generation != generation:
+                self._emit("pico_aligned", completed, generation=generation)
+            self.reference.last_sent_generation = generation
         self._mark_streaming(completed, self.last_sequence)
         if self.last_sequence == 1 or self.last_sequence % 50 == 0:
             self._emit(
@@ -801,6 +807,12 @@ def _operator_log(record):
         return
     if event == "streaming":
         state = "STREAMING"
+    elif event == "stand_reference":
+        state = "STAND"
+        hint = "Using SDK initialization pose. Press PICO X from preview to track live."
+    elif event == "pico_aligned":
+        state = "PICO LIVE"
+        hint = "Yaw aligned. Sending live policy targets."
         hint = f"Sending DDS targets from seq={record['sequence']}; SDK takeover is separate."
     elif event == "stream_paused":
         state = "NOT STREAMING"
@@ -857,12 +869,18 @@ def run_sdk_producer(
 
 
 class StandReference:
-    """Repeat the SDK initialization pose across all 12 teleop reference frames."""
+    """Publish stand until the first complete X-enabled PICO window."""
 
-    reference_generation = 1
+    # MotionStream generations are nonnegative. Crossing this boundary forces
+    # TrackingPolicy.reset to align root yaw to feedback before live inference.
+    reference_generation = -1
 
-    def __init__(self, robot, target_position):
+    def __init__(self, robot, target_position, stream=None):
         from .motion import MotionData
+
+        self.stream = stream
+        self.last_sent_generation = None
+        self.live = False
 
         def window(values):
             return np.repeat(np.asarray(values, dtype=np.float32)[None, None], 12, axis=1)
@@ -887,18 +905,32 @@ class StandReference:
         )
 
     def reference_ready(self, now_ns, monotonic_ns):
+        if self.live:
+            return self.stream.reference_ready(now_ns, monotonic_ns)
         return self.reference_generation, True
 
     def fresh_sample(self, now_ns, monotonic_ns):
+        if self.last_sent_generation is not None and self.stream is not None:
+            generation, sample = self.stream.fresh_sample(now_ns, monotonic_ns)
+            if sample is not None or self.live:
+                self.live = True
+                return generation, sample
         return self.reference_generation, self.sample
 
+    def reference_status(self, now_ns):
+        return self.stream.reference_status(now_ns) if self.live else "stand"
+
     def reference_guard(self, generation, now_ns, monotonic_ns):
+        if self.live:
+            return self.stream.reference_guard(generation, now_ns, monotonic_ns)
         return nullcontext(generation == self.reference_generation)
 
 
 def run_sdk_stand(
-    *, config, domain=None, seconds=0.0, log_format="human", policy=None
+    *, config, domain=None, seconds=0.0, log_format="human", policy=None,
+    connect="tcp://127.0.0.1:28701",
 ):
+    from .motion import MotionStream
     from .policy import TrackingPolicy
     from .robot import Robot
 
@@ -911,7 +943,7 @@ def run_sdk_stand(
     layout = JointLayout.from_names(names, robot.names)
     if run["application"]["supervision"]["target_period_us"] != TARGET_PERIOD_US:
         raise ValueError("The teleop policy requires a 20 ms target period")
-    reference = StandReference(robot, run["application"]["initialization"]["target_position"])
+    target_position = run["application"]["initialization"]["target_position"]
     dds = run["dds"]
     if dds["interface"] == "lo":
         os.environ.setdefault(
@@ -919,18 +951,25 @@ def run_sdk_stand(
             '<CycloneDDS><Domain id="any"><General><Interfaces>'
             '<NetworkInterface name="lo"/></Interfaces></General></Domain></CycloneDDS>',
         )
-    producer = Producer(
-        robot=robot,
-        layout=layout,
-        transport=DdsTransport(dds["domain"] if domain is None else domain),
-        reference=reference,
-        policy_factory=lambda io, sample: TrackingPolicy(
-            robot, io, sample, policy=robot.policy_path
-        ),
-        logger=_operator_log if log_format == "human" else None,
+    stream = MotionStream(
+        robot, connect=connect, track_freshness=True, pico_after_ns=time.time_ns()
     )
-    return {
-        **producer.run(seconds),
-        "mode": "sdk_stand_policy",
-        "policy": str(robot.policy_path),
-    }
+    try:
+        reference = StandReference(robot, target_position, stream)
+        producer = Producer(
+            robot=robot,
+            layout=layout,
+            transport=DdsTransport(dds["domain"] if domain is None else domain),
+            reference=reference,
+            policy_factory=lambda io, sample: TrackingPolicy(
+                robot, io, sample, policy=robot.policy_path
+            ),
+            logger=_operator_log if log_format == "human" else None,
+        )
+        return {
+            **producer.run(seconds),
+            "mode": "sdk_stand_policy",
+            "policy": str(robot.policy_path),
+        }
+    finally:
+        stream.close()

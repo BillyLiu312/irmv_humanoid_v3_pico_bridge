@@ -817,8 +817,72 @@ def test_sdk_stand_cli_forwards_the_policy_argument(monkeypatch, tmp_path):
 
     assert seen == {
         "config": tmp_path / "run.json",
+        "connect": "tcp://127.0.0.1:28701",
         "domain": None,
         "seconds": 0.0,
         "log_format": "human",
         "policy": tmp_path / "candidate.onnx",
     }
+
+
+def test_sdk_stand_waits_for_new_x_then_aligns_yaw_before_live_inference():
+    from irmv_teleop.motion import MotionStream
+    from irmv_teleop.robot import Robot
+    from irmv_teleop.sdk_producer import StandReference
+
+    robot = Robot()
+    layout = JointLayout.from_names(robot.names, robot.names)
+    clock, transport = FakeClock(), FakeTransport()
+    stream = MotionStream(robot, track_freshness=True, pico_after_ns=clock.wall)
+    reference = StandReference(robot, dict(zip(robot.names, robot.q0)), stream)
+    producer = Producer(robot, layout, transport, reference, clock=clock)
+    pose = robot.default_qpos.copy()
+    pose[7:] += 0.03
+    pose[3:7] = [np.cos(0.6), 0, 0, np.sin(0.6)]
+    positions, orientations = robot.fk(pose)
+
+    def tick(seq, start, paused=False, reset=False):
+        clock.advance(20_000_000)
+        state = make_state(layout, seq, robot.q0, rpy=(0, 0, -0.7), execution_state=3)
+        state.producer_id = producer.process_id
+        transport.states.append(state)
+        stream.append(
+            dict(seq=seq, publish_t_ns=clock.wall, pico_recv_time_ns=clock.wall,
+                 joint_names=robot.names, body_names=robot.bodies,
+                 joint_pos=pose[7:].tolist(), body_pos_w=positions.tolist(),
+                 body_quat_w=orientations.tolist(), pico_start_ns=start, paused=paused, motion_first_frame=reset),
+            received_ns=clock.wall, monotonic_ns=clock.mono,
+        )
+        producer.step()
+
+    try:
+        old = clock.wall - 1
+        for seq in range(1, 16):
+            tick(seq, old)
+        tick(16, old, paused=True)
+        start = clock.wall + 1
+        for seq in range(17, 30):
+            tick(seq, start)
+        assert len(transport.targets) == 29
+        assert not reference.live
+        np.testing.assert_allclose(producer.policy.last_feeds["ref_joint_pos"][:25], robot.q0)
+        tick(30, start)
+        assert reference.live and len(transport.targets) == 30
+        feeds = producer.policy.last_feeds
+        np.testing.assert_allclose(feeds["ref_joint_pos"][:25], pose[7:], atol=1e-6)
+        history = feeds["root_quat_hist"].reshape(10, 8)
+        np.testing.assert_allclose(history[:, :4], history[:, 4:], atol=1e-6)
+        np.testing.assert_allclose(history[-1, :4], pose[3:7], atol=1e-6)
+        # The offset stays fixed as the operator turns.
+        pose[3:7] = [np.cos(0.8), 0, 0, np.sin(0.8)]
+        positions, orientations = robot.fk(pose)
+        for seq in range(31, 45):
+            tick(seq, start)
+        latest = producer.policy.last_feeds["root_quat_hist"][-8:]
+        np.testing.assert_allclose(latest[:4], history[-1, :4], atol=1e-6)
+        np.testing.assert_allclose(latest[4:], pose[3:7], atol=1e-6)
+        tick(45, start, paused=True)
+        assert len(transport.targets) == 44
+        assert producer.last_pause_reason == "reference_timeout"
+    finally:
+        stream.close()

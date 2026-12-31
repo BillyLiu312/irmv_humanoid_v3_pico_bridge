@@ -51,7 +51,7 @@ Results: `reports/validation.json`. Preview: `reports/walk_preview.mp4`. Checks 
 
 `configs/project.json` pins the run and upstream revisions. `patches/` records small lazy-import changes to upstream dependencies. `artifacts/` holds frozen local assets and the floor scene; `uv.lock` pins the isolated Python environment. No motor SDK is installed or called by the simulator.
 
-## SDK teleop policy with a stationary reference
+## SDK stand and PICO handoff
 
 Start the SDK's `config/irmv_fixed_neck/pico_teleop_sim` simulation. From the
 bridge directory, with the SDK DDS bindings [set up](README.zh-CN.md#作为-sdk-外部-producer-运行可选), run
@@ -65,10 +65,24 @@ The frozen teleop policy runs at 50 Hz with the SDK's `application.initializatio
 from `--config` repeated across all 12 reference frames. Joint angles are matched
 by name. The policy keeps its trained `q0` for observations and action scaling. It uses live SDK joint and IMU feedback and
 sends `q0 + action_scale * action` with policy PD gains in SDK joint order.
-The reference stays fixed, but the targets change. The pinned ONNX bundle is
-required by default. No PICO publisher is needed. Each pre-takeover prediction
+The stand reference stays fixed until handoff, but the targets change. The pinned
+ONNX bundle is required by default. Standing works without a PICO publisher.
+Each pre-takeover prediction
 starts with fresh history. Once the SDK reports this producer as owner, the
 policy retains action history. Invalid or stale feedback pauses publication.
+
+For live tracking, run the updated `irmv-teleop publish --source pico --hz 50`
+in another terminal after calibration. The default publisher address is
+`tcp://127.0.0.1:28701`. Use `sdk-stand --connect tcp://<publisher-ip>:28701`
+for a remote publisher with a synchronized clock. Wait for SDK takeover and
+stand upright, then press **X** from PREVIEW ONLY. If the publisher was already
+live when you started the bridge, press X to pause it first.
+
+Stand targets continue while the first complete motion window fills (about
+260 ms at 50 Hz). Before the first live prediction, the policy aligns the SDK
+IMU yaw with the PICO root yaw in its observations. Subsequent turns are tracked
+relative to that heading. Pressing X again pauses publication immediately.
+A fresh segment realigns yaw before resuming.
 
 To evaluate another ONNX policy with the same `proprio[810]`,
 `root_quat_hist[80]`, `ref_joint_pos[300]`, `ref_root[84]` inputs and

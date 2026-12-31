@@ -63,7 +63,8 @@ def main():
         default="human",
         help="Show operator status changes (default) or verbose JSON evidence",
     )
-    p = sub.add_parser("sdk-stand", help="Run the teleop policy with the SDK initialization pose as reference")
+    p = sub.add_parser("sdk-stand", help="Stand until PICO X starts live tracking")
+    p.add_argument("--connect", default="tcp://127.0.0.1:28701", help="PICO ZMQ publisher address")
     p.add_argument("--config", type=Path, required=True, help="SDK run.json")
     p.add_argument(
         "--policy",

@@ -125,6 +125,7 @@ def publish(
     deadline = begin
     seq = 0
     paused = source == "pico"
+    pico_start_ns = 0
     previous_x = False
     pico_status = None
     last = None
@@ -160,6 +161,7 @@ def publish(
                     if buttons["X"] and not previous_x:
                         paused = not paused
                         if not paused:
+                            pico_start_ns = received
                             anchor = None
                     previous_x = buttons["X"]
                     status = (human is not None, paused)
@@ -249,6 +251,9 @@ def publish(
                 if device is not None
                 else payload.get("pico_recv_time_ns", stamp),
             )
+            if source == "pico":
+                # Repeat the X edge so a dropped first frame cannot lose the handoff.
+                payload["pico_start_ns"] = pico_start_ns
             socket.send_json(payload)
             if view is not None:
                 reference_io.reset(
