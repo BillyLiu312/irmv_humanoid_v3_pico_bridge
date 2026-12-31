@@ -39,26 +39,35 @@ def resolve_policy(policy: Path | None = None) -> tuple[Path, Path]:
     return model, deploy
 
 
-def require_artifacts(policy: Path | None = None) -> tuple[Path, Path]:
-    model, deploy = resolve_policy(policy)
-    required = [
-        SCENE, model, deploy,
-        ROBOT / "config/resolved_parameters.json",
-        ROBOT / "mjcf/irmv_humanoid_train.xml",
-    ]
-    if not all(path.is_file() for path in required):
+def _require_files(*files: Path) -> None:
+    if not all(path.is_file() for path in files):
         raise RuntimeError(
             "Download the deployment bundle with "
             "`bash scripts/irmv_humanoid_v3_download_artifacts.sh`, "
             "or run `uv run irmv-teleop prepare` beside the original training checkout."
         )
-    if policy is None and sha256(model) != CONFIG["policy_sha256"]:
-        raise ValueError("Policy hash differs from the configured frozen training run")
-    for key, path in (
+
+
+def require_robot_assets() -> None:
+    assets = (
         ("robot_urdf_sha256", ROBOT / "urdf/irmv_humanoid_train.urdf"),
         ("robot_mjcf_sha256", ROBOT / "mjcf/irmv_humanoid_train.xml"),
         ("resolved_parameters_sha256", ROBOT / "config/resolved_parameters.json"),
-    ):
+    )
+    _require_files(SCENE, *(path for _, path in assets))
+    for key, path in assets:
         if CONFIG.get(key) and sha256(path) != CONFIG[key]:
             raise ValueError(f"Robot asset differs from the configured policy embodiment: {path.name}")
+
+
+def require_policy(policy: Path | None = None) -> tuple[Path, Path]:
+    model, deploy = resolve_policy(policy)
+    _require_files(model, deploy)
+    if policy is None and sha256(model) != CONFIG["policy_sha256"]:
+        raise ValueError("Policy hash differs from the configured frozen training run")
     return model, deploy
+
+
+def require_artifacts(policy: Path | None = None) -> tuple[Path, Path]:
+    require_robot_assets()
+    return require_policy(policy)

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from irmv_teleop.paths import POLICY, CONFIG, require_artifacts
-from irmv_teleop.robot import Robot, MuJoCoRobotIO
+from irmv_teleop.robot import Robot, RobotModel, MuJoCoRobotIO
 from irmv_teleop.motion import MotionClip, MotionStream
 from irmv_teleop.policy import TrackingPolicy
 from irmv_teleop.retarget import (
@@ -38,10 +38,27 @@ def test_exported_numerical_sample(robot):
 @pytest.mark.parametrize(
     "key", ["robot_urdf_sha256", "robot_mjcf_sha256", "resolved_parameters_sha256"]
 )
-def test_rejects_robot_assets_mismatched_with_policy(robot, monkeypatch, key):
+def test_rejects_robot_assets_mismatched_with_policy(monkeypatch, key):
     monkeypatch.setitem(CONFIG, key, "0" * 64)
     with pytest.raises(ValueError, match="policy embodiment"):
+        RobotModel()
+    with pytest.raises(ValueError, match="policy embodiment"):
         require_artifacts()
+
+
+def test_retarget_without_policy_files(tmp_path, monkeypatch):
+    from irmv_teleop import paths
+
+    monkeypatch.setattr(paths, "POLICY", tmp_path / "absent.onnx")
+    model = RobotModel()
+    pose, height = calibration_pose(model, arms_down=True)
+    frame = robot_as_human(model, pose)
+    path = tmp_path / "live.json"
+    make_calibration(model, frame, height, path)
+    payload = Retargeter(model, path).payload(frame, seq=1)
+    np.testing.assert_allclose(payload["joint_pos"], pose[7:], atol=1e-4)
+    with pytest.raises(RuntimeError, match="deployment bundle"):
+        Robot()
 
 
 def test_explicit_policy_uses_companion_yaml_and_skips_pinned_hash(

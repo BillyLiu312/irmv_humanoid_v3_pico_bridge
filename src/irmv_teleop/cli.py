@@ -99,9 +99,9 @@ def main():
 
         result = run_sdk_producer(Robot(), **args)
     else:
-        from .robot import Robot
+        from .robot import Robot, RobotModel
 
-        robot = Robot()
+        robot = RobotModel() if command in {"publish", "calibrate-pico"} else Robot()
         if command == "replay":
             from .runtime import replay
 

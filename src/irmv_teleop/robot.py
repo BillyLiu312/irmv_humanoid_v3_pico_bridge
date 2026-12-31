@@ -17,6 +17,8 @@ from .paths import (
     ROOT,
     SCENE,
     require_artifacts,
+    require_policy,
+    require_robot_assets,
     sha256,
     write_json,
 )
@@ -119,22 +121,21 @@ def prepare() -> dict:
     return report
 
 
-class Robot:
-    def __init__(self, policy=None):
-        self.policy_path, deploy_path = require_artifacts(policy)
+class RobotModel:
+    """Robot geometry and joint parameters for calibration and retargeting."""
+
+    def __init__(self):
+        require_robot_assets()
         self.resolved = json.loads(
             (ROBOT / "config/resolved_parameters.json").read_text()
         )
         # Same-sized robots can have different axes and hand mounting frames.
         self.calibration_fingerprint = sha256(ROBOT / "config/resolved_parameters.json")
-        self.deploy = yaml.safe_load(deploy_path.read_text())
         self.names = self.resolved["joint_names"]
-        assert self.names == self.deploy["policy_joint_names"]
         p = self.resolved["parameters"]
         self.q0 = np.array([p[n]["default_pos"] for n in self.names], dtype=np.float64)
         self.kp = np.array([p[n]["stiffness"] for n in self.names])
         self.kd = np.array([p[n]["damping"] for n in self.names])
-        self.scale = np.array([self.deploy["action_scale"][n] for n in self.names])
         self.effort = np.array([p[n]["effort"] for n in self.names])
         self.limits = np.array([[p[n]["lower"], p[n]["upper"]] for n in self.names])
         self.model = mujoco.MjModel.from_xml_path(str(SCENE))
@@ -178,10 +179,19 @@ class Robot:
         return data.xpos[self.body_ids].copy(), data.xquat[self.body_ids].copy()
 
 
+class Robot(RobotModel):
+    def __init__(self, policy=None):
+        super().__init__()
+        self.policy_path, deploy_path = require_policy(policy)
+        self.deploy = yaml.safe_load(deploy_path.read_text())
+        assert self.names == self.deploy["policy_joint_names"]
+        self.scale = np.array([self.deploy["action_scale"][n] for n in self.names])
+
+
 class MuJoCoRobotIO(RobotIO):
     """Joint PD RobotIO in one process; stepping is explicit and deterministic."""
 
-    def __init__(self, robot: Robot):
+    def __init__(self, robot: RobotModel):
         self.robot, self.model = robot, robot.model
         self.data = mujoco.MjData(self.model)
         self.target = robot.q0.copy()
