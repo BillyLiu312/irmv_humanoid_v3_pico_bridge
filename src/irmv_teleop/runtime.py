@@ -7,6 +7,7 @@ import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from .fps import InferenceFPS, format_fps
 from .motion import MotionClip, MotionStream
 from .paths import CONFIG, ROOT, write_json
 from .policy import TrackingPolicy
@@ -211,6 +212,7 @@ def stream_simulation(
     start = time.perf_counter()
     deadline = start
     steps = 0
+    fps = None
     records, references, actions = [], [], []
     failure = None
     first_stamp = None
@@ -262,6 +264,11 @@ def stream_simulation(
             max_age = max(max_age, age)
             if mode == "policy":
                 action, _ = policy.step(ref)
+                if fps is None:
+                    fps = InferenceFPS()
+                report = fps.record(time.perf_counter_ns())
+                if report:
+                    print(format_fps(report), flush=True)
                 io.step()
                 records.append(io.data.qpos.copy())
                 references.append(np.r_[ref.body_pos_w[0, 0, 0], ref.body_quat_w[0, 0, 0], ref.joint_pos[0, 0]])
@@ -275,6 +282,8 @@ def stream_simulation(
                         f"Tracking failure; simulation frozen. Press A to reset: {failure}",
                         flush=True,
                     )
+            else:
+                fps = None
             if view is not None:
                 view.sync()
             deadline += 0.02

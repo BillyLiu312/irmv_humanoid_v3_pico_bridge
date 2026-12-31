@@ -28,6 +28,8 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from .fps import InferenceFPS, format_fps
+
 EXTERNAL_TARGET_PROTOCOL_VERSION = 1
 EXECUTION_PROTOCOL_VERSION = 4
 MAX_JOINTS = 64
@@ -366,6 +368,7 @@ class Producer:
         self.next_sequence = 1
         self.last_sequence = 0
         self.next_publish_ns = 0
+        self.fps = InferenceFPS(self.target_period_ns)
         self.next_state_evidence_ns = 0
         self.streamed = False
         self._pause_reason = None
@@ -415,6 +418,7 @@ class Producer:
             self._pause_reference_status,
         ):
             return
+        self.fps = InferenceFPS(self.target_period_ns)
         self._pause_reason = reason
         self._pause_reference_status = reference_status
         self.last_pause_reason = reason
@@ -647,6 +651,7 @@ class Producer:
             return
 
         after = self.clock.monotonic_ns()
+        self.fps_report = self.fps.record(after)
         self._drain_states(after)
         fresh, current_generation = self._reference_validation(after)
         if not fresh:
@@ -732,7 +737,10 @@ class Producer:
         now_wall = self.clock.wall_ns()
         self._drain_states(now_mono)
         self._poll_reference(now_mono, now_wall)
+        self.fps_report = None
         self._maybe_publish(now_mono)
+        if self.fps_report:
+            self._emit(**self.fps_report)
         return now_mono
 
     def run(self, seconds=0.0):
@@ -788,6 +796,9 @@ class Producer:
 
 def _operator_log(record):
     event = record["event"]
+    if event in ("inference_fps", "inference_drop"):
+        print(f"[SDK producer] {format_fps(record)}", file=sys.stderr, flush=True)
+        return
     if event == "streaming":
         state = "STREAMING"
         hint = f"Sending DDS targets from seq={record['sequence']}; SDK takeover is separate."
