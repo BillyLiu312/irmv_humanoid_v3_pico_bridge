@@ -9,7 +9,6 @@ the RobotState that produced it.
 
 import hashlib
 import json
-import sys
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -52,8 +51,12 @@ def make_state(
     count=None,
     stamp_us=None,
 ):
-    q_sdk = np.zeros(len(layout.sdk_names)) if q_sdk is None else np.asarray(q_sdk, float)
-    dq_sdk = np.zeros(len(layout.sdk_names)) if dq_sdk is None else np.asarray(dq_sdk, float)
+    q_sdk = (
+        np.zeros(len(layout.sdk_names)) if q_sdk is None else np.asarray(q_sdk, float)
+    )
+    dq_sdk = (
+        np.zeros(len(layout.sdk_names)) if dq_sdk is None else np.asarray(dq_sdk, float)
+    )
     count = len(layout.sdk_names) if count is None else count
     joints = [
         SimpleNamespace(
@@ -285,7 +288,12 @@ def test_robot_feedback_maps_policy_order_and_imu(layout):
     [
         (lambda state: setattr(state, "protocol_version", 3), "protocol"),
         (lambda state: setattr(state.feedback.imu, "valid", False), "IMU"),
-        (lambda state: setattr(state.feedback.imu, "orientation_rpy", [np.nan, 0, 0]), "orientation"),
+        (
+            lambda state: setattr(
+                state.feedback.imu, "orientation_rpy", [np.nan, 0, 0]
+            ),
+            "orientation",
+        ),
         (lambda state: setattr(state.feedback, "joints", []), "too short"),
         (
             lambda state: setattr(state.feedback.joints[1], "valid", False),
@@ -359,7 +367,11 @@ def test_sequence_is_process_lifetime_and_never_resets(layout):
     assert len(transport.targets) == 3
     reference.fresh = True
     clock.advance(producer.target_period_ns)
-    ingest(producer, transport, make_state(layout, 2, runtime=new_runtime, session=b"T" * 16))
+    ingest(
+        producer,
+        transport,
+        make_state(layout, 2, runtime=new_runtime, session=b"T" * 16),
+    )
     assert transport.targets[-1].sequence == 4
 
 
@@ -406,7 +418,9 @@ def test_no_publication_without_fresh_state_or_reference(layout):
     assert len(transport.targets) == 2
     assert transport.targets[-1].source_state_seq == 11
     resumed = [
-        record for record in logs if record["event"] == "streaming" and record["resumed"]
+        record
+        for record in logs
+        if record["event"] == "streaming" and record["resumed"]
     ]
     assert resumed
 
@@ -605,7 +619,6 @@ def test_result_status_distinguishes_waiting_and_streaming(layout):
 
 
 def test_dds_transport_builds_the_external_target_wire_shape(layout, monkeypatch):
-    from types import SimpleNamespace as Namespace
 
     from irmv_teleop.sdk_producer import DdsTransport
 
@@ -678,12 +691,10 @@ def test_dds_transport_builds_the_external_target_wire_shape(layout, monkeypatch
     assert frame.joints.kp[:4] == [4.0, 5.0, 6.0, 0.0]
 
 
-def test_sdk_stand_uses_sdk_init_reference_and_publishes_policy_output():
+def test_stand_uses_sdk_init_reference_and_publishes_policy_output(robot):
     from irmv_teleop import sdk_producer
-    from irmv_teleop.robot import Robot
     from irmv_teleop.policy import TrackingPolicy
 
-    robot = Robot()
     names = robot.names[::-1]
     layout = JointLayout.from_names(names, robot.names)
     clock, transport = FakeClock(), FakeTransport()
@@ -695,13 +706,17 @@ def test_sdk_stand_uses_sdk_init_reference_and_publishes_policy_output():
     np.testing.assert_array_equal(robot.q0, trained)
     np.testing.assert_array_equal(robot.default_qpos[7:], trained)
     positions, _ = robot.fk(np.r_[robot.default_qpos[:7], target])
-    np.testing.assert_array_equal(reference.sample.body_pos_w[0, 0], positions.astype(np.float32))
+    np.testing.assert_array_equal(
+        reference.sample.body_pos_w[0, 0], positions.astype(np.float32)
+    )
     producer = Producer(robot, layout, transport, reference, clock=clock)
     producer.step()
     assert isinstance(producer.policy, TrackingPolicy)
     assert len(transport.targets) == 1
     first = transport.targets[0]
-    np.testing.assert_allclose(producer.policy.sp.joint_pos, measured)
+    np.testing.assert_allclose(
+        producer.policy.last_feeds["proprio"][-81:-56], measured - trained
+    )
     np.testing.assert_array_equal(
         producer.policy.last_feeds["ref_joint_pos"].reshape(12, 25),
         np.tile(target.astype(np.float32), (12, 1)),
@@ -734,123 +749,10 @@ def test_sdk_stand_uses_sdk_init_reference_and_publishes_policy_output():
     assert producer.last_pause_reason == "feedback_timeout"
 
 
-def test_sdk_producer_cli_loads_selected_policy(tmp_path, monkeypatch):
-    from irmv_teleop import cli, sdk_producer
-    from irmv_teleop.paths import POLICY as bundled
-
-    candidate = tmp_path / "candidate.onnx"
-    candidate.symlink_to(bundled)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "argv", [
-        "irmv-teleop", "sdk-producer", "--connect", "tcp://127.0.0.1:28701",
-        "--domain", "3", "--layout", "layout.json", "--policy", candidate.name,
-    ])
-
-    def run(robot, **kwargs):
-        layout = JointLayout.from_names(robot.names, robot.names)
-        transport = FakeTransport()
-        transport.states.append(make_state(layout, 10, robot.q0))
-        reference = sdk_producer.StandReference(robot, dict(zip(robot.names, robot.q0)))
-        producer = Producer(robot, layout, transport, reference, clock=FakeClock())
-        producer.step()
-        assert producer.policy.policy_path == candidate
-        assert len(transport.targets) == 1
-        return {"status": "PASS"}
-
-    monkeypatch.setattr(sdk_producer, "run_sdk_producer", run)
-    cli.main()
-
-
-def test_sdk_stand_policy_argument_selects_robot_model(tmp_path, monkeypatch):
-    from irmv_teleop import sdk_producer
-    from irmv_teleop.robot import Robot
-
-    probe = Robot()
-    monkeypatch.setattr("irmv_teleop.paths.ROOT", tmp_path)
-    config = tmp_path / "run.json"
-    instance = tmp_path / "instance.json"
-    model = tmp_path / "model.json"
-    instance.write_text(json.dumps({"robot_model": "model.json"}))
-    model.write_text(json.dumps({"joints": [{"name": name} for name in probe.names]}))
-    config.write_text(
-        json.dumps(
-            {
-                "robot_instance": "instance.json",
-                "application": {
-                    "supervision": {"target_period_us": 20000},
-                    "initialization": {
-                        "target_position": {name: 0.0 for name in probe.names}
-                    },
-                },
-                "dds": {"interface": "lo", "domain": 3},
-            }
-        )
-    )
-    custom = tmp_path / "candidate.onnx"
-    custom.write_bytes(b"policy placeholder; Robot does not parse ONNX")
-    captured = {}
-
-    class FakeProducer:
-        def __init__(self, **kwargs):
-            captured["producer"] = kwargs
-
-        def run(self, seconds):
-            captured["seconds"] = seconds
-            return {"status": "PASS"}
-
-    monkeypatch.setattr(sdk_producer, "DdsTransport", lambda domain: object())
-    monkeypatch.setattr(sdk_producer, "Producer", FakeProducer)
-
-    result = sdk_producer.run_sdk_stand(config=config, policy=custom, seconds=1.5)
-
-    assert captured["producer"]["robot"].policy_path == custom.absolute()
-    assert captured["seconds"] == 1.5
-    assert result["status"] == "PASS"
-    assert result["mode"] == "sdk_stand_policy"
-    assert result["policy"] == str(custom.absolute())
-
-
-def test_sdk_stand_cli_forwards_the_policy_argument(monkeypatch, tmp_path):
-    from irmv_teleop import cli, sdk_producer
-
-    seen = {}
-
-    def fake_run_sdk_stand(**kwargs):
-        seen.update(kwargs)
-        return {"status": "PASS"}
-
-    monkeypatch.setattr(sdk_producer, "run_sdk_stand", fake_run_sdk_stand)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "irmv-teleop",
-            "sdk-stand",
-            "--config",
-            str(tmp_path / "run.json"),
-            "--policy",
-            str(tmp_path / "candidate.onnx"),
-        ],
-    )
-
-    cli.main()
-
-    assert seen == {
-        "config": tmp_path / "run.json",
-        "connect": "tcp://127.0.0.1:28701",
-        "domain": None,
-        "seconds": 0.0,
-        "log_format": "human",
-        "policy": tmp_path / "candidate.onnx",
-    }
-
-
-def test_sdk_stand_waits_for_new_x_then_aligns_yaw_before_live_inference():
+def test_stand_waits_for_new_x_then_aligns_yaw_before_live_inference(robot):
     from irmv_teleop.motion import MotionStream
-    from irmv_teleop.robot import Robot
     from irmv_teleop.sdk_producer import StandReference
 
-    robot = Robot()
     layout = JointLayout.from_names(robot.names, robot.names)
     clock, transport = FakeClock(), FakeTransport()
     stream = MotionStream(robot, track_freshness=True, pico_after_ns=clock.wall)
@@ -867,11 +769,21 @@ def test_sdk_stand_waits_for_new_x_then_aligns_yaw_before_live_inference():
         state.producer_id = producer.process_id
         transport.states.append(state)
         stream.append(
-            dict(seq=seq, publish_t_ns=clock.wall, pico_recv_time_ns=clock.wall,
-                 joint_names=robot.names, body_names=robot.bodies,
-                 joint_pos=pose[7:].tolist(), body_pos_w=positions.tolist(),
-                 body_quat_w=orientations.tolist(), pico_start_ns=start, paused=paused, motion_first_frame=reset),
-            received_ns=clock.wall, monotonic_ns=clock.mono,
+            dict(
+                seq=seq,
+                publish_t_ns=clock.wall,
+                pico_recv_time_ns=clock.wall,
+                joint_names=robot.names,
+                body_names=robot.bodies,
+                joint_pos=pose[7:].tolist(),
+                body_pos_w=positions.tolist(),
+                body_quat_w=orientations.tolist(),
+                pico_start_ns=start,
+                paused=paused,
+                motion_first_frame=reset,
+            ),
+            received_ns=clock.wall,
+            monotonic_ns=clock.mono,
         )
         producer.step()
 
@@ -885,7 +797,9 @@ def test_sdk_stand_waits_for_new_x_then_aligns_yaw_before_live_inference():
             tick(seq, start)
         assert len(transport.targets) == 29
         assert not reference.live
-        np.testing.assert_allclose(producer.policy.last_feeds["ref_joint_pos"][:25], robot.q0)
+        np.testing.assert_allclose(
+            producer.policy.last_feeds["ref_joint_pos"][:25], robot.q0
+        )
         tick(30, start)
         assert reference.live and len(transport.targets) == 30
         feeds = producer.policy.last_feeds
@@ -905,7 +819,9 @@ def test_sdk_stand_waits_for_new_x_then_aligns_yaw_before_live_inference():
             tick(seq, start, reset=seq == 45)
             assert len(transport.targets) == seq
             if seq < 58:
-                np.testing.assert_array_equal(transport.targets[-1].q, transport.targets[43].q)
+                np.testing.assert_array_equal(
+                    transport.targets[-1].q, transport.targets[43].q
+                )
         assert producer.hold_count == 0
         tick(59, start, paused=True)
         assert len(transport.targets) == 58
@@ -914,7 +830,9 @@ def test_sdk_stand_waits_for_new_x_then_aligns_yaw_before_live_inference():
         stream.close()
 
 
-@pytest.mark.parametrize("interrupt", ["recover", "expire", "pause", "owner", "feedback", "epoch", "stale"])
+@pytest.mark.parametrize(
+    "interrupt", ["recover", "expire", "pause", "owner", "feedback", "epoch", "stale"]
+)
 def test_live_reference_hold(layout, interrupt):
     from irmv_teleop.sdk_producer import StandReference
 
@@ -958,7 +876,9 @@ def test_live_reference_hold(layout, interrupt):
         if interrupt == "recover" and seq == 15:
             stream.fresh = True
         tick(seq)
-    assert len(transport.targets) == dict(recover=19, expire=18, stale=7).get(interrupt, 2)
+    assert len(transport.targets) == dict(recover=19, expire=18, stale=7).get(
+        interrupt, 2
+    )
     for i, frame in enumerate(transport.targets, 1):
         assert frame.sequence == i
         assert frame.source_state_seq == (min(i, 2) if interrupt == "stale" else i)
@@ -966,12 +886,3 @@ def test_live_reference_hold(layout, interrupt):
     assert sum(r["event"] == "hold_started" for r in logs) == 1
     assert any(r["event"] == "hold_recovered" for r in logs) == (interrupt == "recover")
     assert policies[0].targets == (6 if interrupt == "recover" else 1)
-
-
-def test_bridge_log(tmp_path):
-    from irmv_teleop.sdk_producer import _BridgeLog
-
-    log = _BridgeLog(tmp_path, human=False)
-    log(dict(event="target", sequence=42))
-    log.close()
-    assert json.loads(log.path.read_text())["sequence"] == 42

@@ -1,30 +1,16 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import numpy as np
-import onnxruntime as ort
 import pytest
 
-from irmv_teleop.motion import MotionClip, MotionStream
-from irmv_teleop.paths import POLICY
+from irmv_teleop.motion import MotionStream
 from irmv_teleop.policy import TrackingPolicy
-from irmv_teleop.robot import MuJoCoRobotIO, Robot
+from irmv_teleop.robot import MuJoCoRobotIO
 
 DT_NS = 20_000_000
 TIMEOUT_NS = 150_000_000
 WALL0 = 1_700_000_000_000_000_000
 MONO0 = 20_000_000_000
-
-
-@pytest.fixture(scope="module")
-def robot():
-    return Robot()
-
-
-@pytest.fixture(scope="module")
-def clip(robot):
-    return MotionClip(robot)
 
 
 def _append(
@@ -94,25 +80,6 @@ def test_reference_status_distinguishes_x_pause_from_missing_frames(robot, clip)
         assert stream.reference_status(WALL0 + DT_NS) == "buffering"
     finally:
         stream.close()
-
-
-def test_operator_log_suppresses_periodic_frames_and_explains_x_pause(capsys):
-    from irmv_teleop.sdk_producer import _operator_log
-
-    _operator_log({"event": "state_fresh"})
-    _operator_log({"event": "target"})
-    assert capsys.readouterr().err == ""
-    _operator_log(
-        {
-            "event": "stream_paused",
-            "reason": "reference_timeout",
-            "reference_status": "paused",
-            "last_sequence": 0,
-        }
-    )
-    assert "Press X on the PICO controller" in capsys.readouterr().err
-    _operator_log({"event": "streaming", "sequence": 1})
-    assert "SDK takeover is separate" in capsys.readouterr().err
 
 
 def test_fresh_sample_requires_a_bracketed_window(robot, clip):
@@ -697,54 +664,7 @@ class _RecordingIO:
             self.inner.write_command(*args)
 
 
-class _FixedTerm:
-    def __init__(self, value):
-        self.value = value
-        self.updates = []
-
-    def update(self, context):
-        self.updates.append(np.asarray(context["action"]).copy())
-
-    def compute(self):
-        return self.value
-
-
-def test_target_matches_the_checked_in_golden_onnx_contract(robot):
-    golden = np.load(POLICY.with_suffix(".check.npz"))
-    io = _RecordingIO(state=SimpleNamespace(qpos=np.zeros(32), qvel=np.zeros(31)))
-    policy = object.__new__(TrackingPolicy)
-    policy.robot = robot
-    policy.io = io
-    policy.sp = SimpleNamespace(joint_names=robot.names)
-    policy.env = SimpleNamespace(motion_data=None)
-    policy.obs = {
-        name: _FixedTerm(golden[name])
-        for name in ("proprio", "root_quat_hist", "ref_joint_pos", "ref_root")
-    }
-    policy.previous_action = np.zeros(25, dtype=np.float32)
-    policy._fresh = False
-    policy.last_feeds = {}
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 2
-    policy.session = ort.InferenceSession(
-        str(POLICY), sess_options=options, providers=["CPUExecutionProvider"]
-    )
-
-    action, target = policy.target(None)
-
-    np.testing.assert_allclose(action, golden["action"], atol=2e-4, rtol=1e-4)
-    np.testing.assert_allclose(target, robot.q0 + robot.scale * action)
-    assert io.writes == []
-    for name, term in policy.obs.items():
-        np.testing.assert_array_equal(policy.last_feeds[name], golden[name])
-        np.testing.assert_array_equal(term.updates[-1], np.zeros(25))
-    action_again, _ = policy.target(None)
-    np.testing.assert_array_equal(action_again, action)
-    for term in policy.obs.values():
-        np.testing.assert_array_equal(term.updates[-1], action)
-
-
-def test_legacy_step_writes_the_same_target_as_target(robot, clip):
+def test_step_writes_the_same_target_as_target(robot, clip):
     io_target = _RecordingIO(inner=MuJoCoRobotIO(robot))
     io_step = _RecordingIO(inner=MuJoCoRobotIO(robot))
     io_target.inner.reset(*clip.state(0))

@@ -1,23 +1,4 @@
-"""Opt-in process acceptance for the frozen policy as an external producer.
-
-``test_fixture_reaches_ready_with_true_sdk`` proves the generated 25-joint Fake
-deployment is accepted by the real SDK ``robot_runtime`` and ``application``:
-the operator drives it through Damping and Initializing to Ready and the
-runtime's trace shows adopted 25-joint targets.
-
-``test_external_feed_loss_and_recovery_end_to_end`` runs the real runtime,
-application, ZMQ replay publisher and ``irmv-teleop sdk-producer`` over real
-DDS. The producer starts before the reference and streams unarmed
-``ExternalTarget`` samples only after both inputs are fresh. The operator's
-``g`` selection enters External, the runtime trace shows the raw feed sequences
-adopted, a reference-only loss stops new samples and lets the runtime fall back
-with ``CommandTimeout``, and recovery resumes the feed without an automatic
-takeover; only a second explicit ``g`` enters External again.
-
-Both are skipped unless ``IRMV_SDK_SOURCE`` and ``IRMV_SDK_BUILD`` are set.
-Every run uses a private directory, a loopback DDS domain and ephemeral ZMQ
-ports; no SDK source or shipped configuration is modified.
-"""
+"""Opt-in SDK Fake acceptance: real DDS, ONNX, capture process and IK; synthetic headset."""
 
 from __future__ import annotations
 
@@ -28,7 +9,6 @@ import pty
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -63,12 +43,6 @@ pytestmark = pytest.mark.skipif(
 # ---------------------------------------------------------------------------
 # Small process, log and DDS helpers.
 # ---------------------------------------------------------------------------
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def _read(path: Path) -> str:
@@ -461,8 +435,7 @@ def _assert_adopted(
     )
     for sequence in matching:
         values = by_sequence[sequence].get("target_q")
-        if not isinstance(values, list) or len(values) != 25:
-            continue
+        assert isinstance(values, list) and len(values) == 25
         expected = feed[sequence]
         assert len(expected) == 25
         assert all(
@@ -525,18 +498,17 @@ class Deployment:
         # Child producer/publisher processes run from the fixture directory;
         # name this checkout's source absolutely instead of relying on the
         # parent's relative PYTHONPATH or on an installed copy.
-        pythonpath = str(ROOT / "src")
+        pythonpath = os.pathsep.join([str(self.work), str(ROOT / "src")])
+        self.python_env["XDG_CONFIG_HOME"] = str(self.work)
+        self.python_env["XDG_STATE_HOME"] = str(self.work)
+        self.python_env.pop("IRMV_DDS_LAUNCHER", None)
         inherited = self.python_env.get("PYTHONPATH")
         if inherited:
             pythonpath = pythonpath + os.pathsep + inherited
         self.python_env["PYTHONPATH"] = pythonpath
         self.previous_cyclone = os.environ.get("CYCLONEDDS_URI")
-        self.reference_port = _free_port()
-        self.controller_port = _free_port()
-        self.reference_connect = f"tcp://127.0.0.1:{self.reference_port}"
         self.runtime = None
         self.app = None
-        self.publisher = None
         self.producer = None
         self.observer = None
 
@@ -565,7 +537,6 @@ class Deployment:
             self.observer,
             self.producer,
             self.app,
-            self.publisher,
             self.runtime,
         ):
             if process is not None:
@@ -574,35 +545,6 @@ class Deployment:
             os.environ.pop("CYCLONEDDS_URI", None)
         else:
             os.environ["CYCLONEDDS_URI"] = self.previous_cyclone
-
-    def start_replay(self, suffix: str) -> ManagedProcess:
-        self.publisher = ManagedProcess(
-            [
-                sys.executable,
-                "-m",
-                "irmv_teleop.cli",
-                "publish",
-                "--source",
-                "replay",
-                "--motion",
-                self.fixture.reference_motion,
-                "--bind",
-                f"tcp://127.0.0.1:{self.reference_port}",
-                "--controller-bind",
-                f"tcp://127.0.0.1:{self.controller_port}",
-                "--hz",
-                "50",
-                "--seconds",
-                "0",
-                "--output",
-                self.work / f"publish_{suffix}.json",
-            ],
-            cwd=ROOT,
-            log_path=self.work / f"publisher_{suffix}.log",
-            env=self.python_env,
-        )
-        self.publisher.wait_text(r"Publishing IRMV replay at 50 Hz", 30)
-        return self.publisher
 
     def start_app(self) -> PtyApplication:
         self.app = PtyApplication(
@@ -634,23 +576,19 @@ class Deployment:
         self.observer = Observer(self.domain)
         return self.observer
 
-    def start_producer(self) -> ManagedProcess:
+    def start_producer(self, policy) -> ManagedProcess:
         self.producer = ManagedProcess(
             [
                 sys.executable,
                 "-m",
                 "irmv_teleop.cli",
-                "sdk-producer",
+                "producer",
+                "--config",
+                self.fixture.config,
+                "--policy",
+                policy,
                 "--log-format",
                 "json",
-                "--connect",
-                self.reference_connect,
-                "--domain",
-                self.domain,
-                "--layout",
-                self.fixture.layout,
-                "--seconds",
-                "0",
             ],
             cwd=self.work,
             log_path=self.work / "producer.log",
@@ -684,9 +622,6 @@ def test_fixture_reaches_ready_with_true_sdk(tmp_path, sdk, domain):
             fixture.layout_names
         )
         assert fixture.layout_names == tuple(reversed(fixture.policy_names))
-        assert json.loads(fixture.layout.read_text(encoding="utf-8")) == list(
-            fixture.layout_names
-        )
         assert len(model["joints"]) == 25
         assert config["runtime"]["safety"]["timeouts"]["command_us"] == 100_000
         assert config["application"]["policy"]["model_path"] is None
@@ -722,239 +657,64 @@ def test_fixture_reaches_ready_with_true_sdk(tmp_path, sdk, domain):
 # ---------------------------------------------------------------------------
 
 
-def test_external_feed_loss_and_recovery_end_to_end(tmp_path, sdk, domain):
+def test_external_feed_loss_and_recovery_end_to_end(tmp_path, sdk, domain, policy_path):
     with Deployment(tmp_path, sdk, domain) as dep:
-        fixture = dep.fixture
+        dep.start_app()
+        dep.drive_to_ready()
+        observer = dep.start_observer()
+        producer = dep.start_producer(policy_path)
         trace = dep.work / "trace.jsonl"
-        summary = {"fixture": str(dep.work), "domain": domain}
-        try:
-            # The SDK starts first. The producer then starts without a
-            # reference: it must not pretend to be ready.
-            dep.start_app()
-            dep.drive_to_ready()
-            observer = dep.start_observer()
-            producer = dep.start_producer()
-            time.sleep(0.5)
-            assert observer.targets() == [], (
-                "the producer published before the reference was alive"
-            )
-
-            # A selection attempt with no eligible source is refused and leaves
-            # the Ready output untouched.
-            dep.app.send("start_external")
-            refused = dep.app.wait_text(REFUSED, 10)
-            assert not re.search(EXTERNAL, refused), _tail(refused)
-            assert re.search(READY, dep.app.text())
-
-            # The reference arrives; the producer starts its unarmed feed.
-            dep.start_replay("one")
-            events = _wait_event(
-                dep.work / "producer.log",
-                lambda event: event.get("event") == "streaming",
-                20.0,
-            )
-            streaming = next(
-                event for event in events if event.get("event") == "streaming"
-            )
-            producer_id = streaming["producer_process_id"]
-            summary["producer_id"] = producer_id
-            targets = _wait_feed(observer, producer_id, minimum=2, timeout_s=20.0)
-            assert len({int(sample.sequence) for sample in targets}) >= 2, (
-                "the producer did not publish the feed: " + _tail(producer.text())
-            )
-            feed = _feed_map(observer.targets(producer_id=producer_id))
-            assert feed
-            first_feed = sorted(feed)
-            assert min(first_feed) > 0
-            summary["first_sequences"] = first_feed[:5]
-            # The feed is unarmed: no producer frame reached the execution lane.
-            assert observer.commands(producer_id=producer_id) == []
-
-            # Explicit selection. Applied only after the runtime's own check.
-            before_external = _count(dep.app.text(), EXTERNAL)
-            adopted_before = len(_external_targets(trace, producer_id))
-            # Let the application's catalog consume the just-observed samples,
-            # then select the earliest still-fresh target. The fixture's first
-            # frame bound is the policy's first command, not a long-held frame.
+        producer.wait_text('"operation": "streaming"', 25)
+        event = next(
+            r for r in _events(producer.log_path) if r.get("operation") == "streaming"
+        )
+        pid = event["producer_process_id"]
+        feed = _wait_feed(observer, pid, 5, 5)
+        assert len(feed) >= 5
+        assert not observer.commands(producer_id=pid)
+        assert not _external_targets(trace, pid)
+        dep.app.send("start_external")
+        dep.app.wait_text(EXTERNAL_OWNED, 8)
+        _assert_adopted(trace, pid, observer, 5)
+        (dep.work / "x").touch()
+        producer.wait_text('"operation": "pico_aligned"', 8)
+        (dep.work / "x").unlink()
+        before = len(dep.runtime.text().splitlines())
+        (dep.work / "loss").touch()
+        producer.wait_text('"operation": "hold_started"', 3)
+        _wait_runtime_timeout(dep.runtime, before, 5)
+        assert producer.alive()
+        floor = max(_feed_map(observer.targets(producer_id=pid)))
+        before_owned = _count(dep.app.text(), EXTERNAL_OWNED)
+        (dep.work / "loss").unlink()
+        producer.wait_text('"resumed": true', 6)
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            latest = max(_feed_map(observer.targets(producer_id=pid)))
+            if latest >= floor + 5:
+                break
+            time.sleep(0.02)
+        assert latest >= floor + 5
+        assert _count(dep.app.text(), EXTERNAL_OWNED) == before_owned
+        assert all(
+            r["target"]["command_seq"] <= floor for r in _external_targets(trace, pid)
+        )
+        before_ready = _count(dep.app.text(), READY)
+        dep.app.send("damping")
+        dep.app.send("initialize")
+        assert _count(_wait_more(dep.app, READY, before_ready, 8), READY) > before_ready
+        dep.app.send("start_external")
+        assert (
+            _count(_wait_more(dep.app, EXTERNAL_OWNED, before_owned, 8), EXTERNAL_OWNED)
+            > before_owned
+        )
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            _, matching, _ = _assert_adopted(trace, pid, observer, 5)
+            if max(matching) > floor:
+                break
             time.sleep(0.05)
-            dep.app.send("start_external")
-            dep.app.wait_text(EXTERNAL_OWNED, 20)
-            assert _count(dep.app.text(), EXTERNAL) > before_external
-            adopted, matching, _feed_after_press = _assert_adopted(
-                trace, producer_id, observer, minimum=5
-            )
-            summary["first_adopted_sequences"] = matching[:8]
-            assert len(adopted) > adopted_before
-
-            # Reference-only loss: the publisher dies, every other process
-            # stays alive, the feed stops and the runtime times out.
-            runtime_lines = len(dep.runtime.text().splitlines())
-            pause_count = sum(
-                1
-                for event in _events(dep.work / "producer.log")
-                if event.get("event") == "stream_paused"
-                and event.get("reason") == "reference_timeout"
-            )
-            dep.publisher.stop()
-            events = []
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                events = _events(dep.work / "producer.log")
-                pauses = [
-                    event
-                    for event in events
-                    if event.get("event") == "stream_paused"
-                    and event.get("reason") == "reference_timeout"
-                ]
-                if len(pauses) > pause_count:
-                    break
-                time.sleep(0.02)
-            pauses = [
-                event
-                for event in events
-                if event.get("event") == "stream_paused"
-                and event.get("reason") == "reference_timeout"
-            ]
-            assert len(pauses) > pause_count, _tail(producer.text())
-            pause = pauses[pause_count]
-            summary["pause_reason"] = pause.get("reason")
-            assert producer.alive() and dep.app.alive() and dep.runtime.alive()
-
-            stop_line, stop_ns, _ = _wait_runtime_timeout(dep.runtime, runtime_lines, 8)
-            summary["stop_line"] = stop_line
-
-            # Nothing was published after the loss event, even if a frame sent
-            # just before it arrived later.
-            late = observer.targets(
-                producer_id=producer_id,
-                sent_after_ns=int(pause["monotonic_ns"]),
-            )
-            assert late == [], (
-                "producer feed continued after reference loss: "
-                f"{[int(sample.sequence) for sample in late[-5:]]}"
-            )
-            observed = []
-            deadline = time.monotonic() + 4
-            while time.monotonic() < deadline:
-                observed = [
-                    event
-                    for event in _events(dep.work / "producer.log")
-                    if event.get("event") == "state_fresh"
-                    and event.get("monotonic_ns", 0) > pause.get("monotonic_ns", 0)
-                ]
-                if len(observed) >= 2:
-                    break
-                time.sleep(0.02)
-            state_sequences = [int(event.get("state_seq", 0)) for event in observed]
-            assert len(state_sequences) >= 2
-            assert state_sequences[-1] > state_sequences[0]
-            summary["post_loss_state_sequences"] = state_sequences[-3:]
-
-            # Recovery resumes the same process-lifetime sequence; nothing may
-            # take over automatically.
-            dep.start_replay("two")
-            recover = []
-            deadline = time.monotonic() + 20
-            while time.monotonic() < deadline:
-                recover = [
-                    event
-                    for event in _events(dep.work / "producer.log")
-                    if event.get("event") == "streaming"
-                    and event.get("resumed")
-                    and int(event.get("monotonic_ns", 0)) > pause["monotonic_ns"]
-                ]
-                if recover:
-                    break
-                time.sleep(0.02)
-            assert recover, "the producer did not resume after reference recovery"
-            resumed_at = int(recover[-1]["monotonic_ns"])
-            resumed = observer.targets(
-                producer_id=producer_id, sent_after_ns=resumed_at
-            )
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline and len(resumed) < 5:
-                resumed = observer.targets(
-                    producer_id=producer_id, sent_after_ns=resumed_at
-                )
-                time.sleep(0.02)
-            assert len(resumed) >= 5
-            resumed_sequences = [int(sample.sequence) for sample in resumed]
-            assert min(resumed_sequences) > max(feed)
-            summary["resumed_sequences"] = resumed_sequences[:5]
-            external_count = _count(dep.app.text(), EXTERNAL)
-            time.sleep(1.0)
-            assert _count(dep.app.text(), EXTERNAL) == external_count, (
-                "the application re-entered External without an operator key"
-            )
-            assert dep.app.alive() and producer.alive() and dep.runtime.alive()
-
-            # Manual re-selection after the new feed exists. Status text is a
-            # whole-buffer history, so every wait below is for a NEW line; a
-            # leftover from drive_to_ready or the first g cannot satisfy it.
-            # The extra Damping wait is deliberately omitted: the app may
-            # already be Damping after the runtime's CommandTimeout and need
-            # not reprint it. Sending d then i from any post-timeout state
-            # still has to produce a fresh Ready line.
-            dep.app.send("damping")
-            ready_count = _count(dep.app.text(), READY)
-            dep.app.send("initialize")
-            text = _wait_more(dep.app, READY, ready_count, 25)
-            assert _count(text, READY) > ready_count, (
-                "the application never returned to a NEW Ready line: " + _tail(text)
-            )
-            # The feed exists now; the second key must select a sample that is
-            # at least as new as the newest one visible at the press, not
-            # merely continue evidence from the first session.
-            floor_targets = observer.targets(producer_id=producer_id)
-            assert floor_targets, "no feed sample was retained before re-selection"
-            feed_floor = max(int(sample.sequence) for sample in floor_targets)
-            owned_count = _count(dep.app.text(), EXTERNAL_OWNED)
-            dep.app.send("start_external")
-            text = _wait_more(dep.app, EXTERNAL_OWNED, owned_count, 20)
-            assert _count(text, EXTERNAL_OWNED) > owned_count, (
-                "the second g was never applied: " + _tail(text)
-            )
-            # The trace/observer still retain pre-loss adoption, so the first
-            # pass of _assert_adopted can satisfy >=5 from the first session.
-            # Poll until the new handover is actually visible; the deadline is
-            # bounded and the assertion below is unchanged.
-            deadline = time.monotonic() + 10
-            adopted_after = []
-            matching_after = []
-            feed_now = {}
-            while True:
-                adopted_after, matching_after, feed_now = _assert_adopted(
-                    trace, producer_id, observer, minimum=5
-                )
-                if any(sequence >= feed_floor for sequence in matching_after):
-                    break
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(0.05)
-            assert any(sequence >= feed_floor for sequence in matching_after), (
-                "post-handover adoption predates the feed visible at the "
-                f"second key (floor {feed_floor}): {matching_after}"
-            )
-            old_sequences = set(matching)
-            new_sequences = [
-                sequence
-                for sequence in matching_after
-                if sequence not in old_sequences and sequence >= feed_floor
-            ]
-            assert new_sequences, (
-                "the second selection did not adopt a new feed sequence"
-            )
-            summary["second_adopted_sequences"] = new_sequences[:8]
-
-            dep.app.send("exit")
-            dep.app.wait_text(r"application: exit stop=confirmed", 25)
-            assert dep.app.process.wait(timeout=10) == 0
-            (dep.work / "summary.json").write_text(
-                json.dumps(summary, indent=2) + "\n", encoding="utf-8"
-            )
-        except Exception as exc:
-            (dep.work / "summary.json").write_text(
-                json.dumps({**summary, "error": str(exc)}, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            raise
+        assert max(matching) > floor
+        (dep.work / "die").touch()
+        assert producer.process.wait(timeout=6) == 1
+        assert "PICO publisher exited" in producer.text()

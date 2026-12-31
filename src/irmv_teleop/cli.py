@@ -1,132 +1,192 @@
-from __future__ import annotations
-
 import argparse
+from contextlib import nullcontext
 import json
+import math
 import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
+
+from .events import EventLog
+from .paths import sha256
 
 
-def main():
-    parser = argparse.ArgumentParser(description="IRMV Pico/PartyMimic MuJoCo sandbox")
+def _duration(value):
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("Expected nonnegative seconds")
+    return seconds
+
+
+def _parse(argv):
+    parser = argparse.ArgumentParser(prog="irmv-teleop")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("prepare", help="Copy and verify the frozen training assets/policy")
-    for name in ["replay", "sim", "publish"]:
-        p = sub.add_parser(name)
-        p.add_argument("--seconds", type=float, default=10 if name == "replay" else 0)
-        p.add_argument(
-            "--viewer", action=argparse.BooleanOptionalAction, default=name == "sim"
+    producer = sub.add_parser("producer", help="Offer unarmed SDK targets")
+    producer.add_argument("--config", type=Path, required=True, help="SDK run.json")
+    sim = sub.add_parser("sim", help="Run local lockstep MuJoCo")
+    sim.add_argument("--no-viewer", dest="viewer", action="store_false")
+    for driver in (producer, sim):
+        driver.add_argument(
+            "--policy", type=Path, required=True, help="Self-contained ONNX v1 policy"
         )
-        p.add_argument("--port", type=int, default=8081 if name == "publish" else 8080)
-        p.add_argument("--output", type=Path)
-        if name in {"replay", "publish"}:
-            p.add_argument("--motion", type=Path)
-            p.add_argument("--start", type=float, default=0)
-        if name == "replay":
-            p.add_argument("--online-buffer", action="store_true")
-            p.add_argument("--realtime", action="store_true")
-            p.add_argument("--video", action="store_true")
-        elif name == "sim":
-            p.add_argument("--connect")
-            p.add_argument("--controller-connect")
-            p.add_argument(
-                "--autostart",
-                action="store_true",
-                help="Start only the simulated policy once stream is ready",
+        driver.add_argument(
+            "--seconds",
+            type=_duration,
+            default=0.0,
+            help="Stop after this duration (0: unlimited)",
+        )
+        modes = driver.add_mutually_exclusive_group()
+        modes.add_argument(
+            "--stand-only",
+            action="store_true",
+            help="Use a standing reference instead of PICO",
+        )
+        if driver is sim:
+            modes.add_argument(
+                "--motion", type=Path, help="Replay an external NPZ instead of PICO"
             )
-        else:
-            p.add_argument(
-                "--source", choices=["replay", "synthetic", "pico"], default="replay"
+    calibrate = sub.add_parser(
+        "calibrate", help="Replace the current operator calibration"
+    )
+    calibrate.add_argument("--height", type=float, metavar="METERS")
+    for command in (producer, sim, calibrate):
+        command.add_argument("--log-format", choices=["human", "json"], default="human")
+    return parser.parse_args(argv)
+
+
+def _isolated(launcher, argv, args, events):
+    from .deployment import load_deployment
+    from .publish import capture_process
+    from .robot import Robot
+
+    robot = Robot(args.policy)
+    load_deployment(args.config, robot)
+    env = dict(os.environ)
+    env.pop("IRMV_DDS_LAUNCHER")
+    env["_IRMV_DDS_WORKER"] = "1"
+    source = (
+        nullcontext(("", None)) if args.stand_only else capture_process(robot, events)
+    )
+    with source as (endpoint, child):
+        env["_IRMV_XR_ENDPOINT"] = endpoint
+        env["_IRMV_EVENT_PATH"] = str(events.path)
+        with subprocess.Popen(
+            [launcher, sys.executable, "-m", "irmv_teleop.cli", *argv], env=env
+        ) as worker:
+            try:
+                while worker.poll() is None:
+                    if child and child.poll() is not None:
+                        raise RuntimeError(
+                            "PICO publisher exited during isolated deployment"
+                        )
+                    try:
+                        return worker.wait(timeout=0.01)
+                    except subprocess.TimeoutExpired:
+                        continue
+                return worker.returncode
+            finally:
+                if worker.poll() is None:
+                    worker.terminate()
+                    try:
+                        worker.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        worker.kill()
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    args = _parse(argv)
+    worker = args.command == "producer" and os.getenv("_IRMV_DDS_WORKER") == "1"
+    with EventLog(
+        json_mode=args.log_format == "json",
+        shared_path=os.environ.get("_IRMV_EVENT_PATH") if worker else None,
+    ) as events:
+        try:
+            if worker and not os.path.samefile(
+                "/proc/self/ns/net", "/run/netns/irmv-dds"
+            ):
+                raise RuntimeError("DDS launcher did not enter irmv-dds")
+            if not worker:
+                fields = {}
+                if args.command != "calibrate":
+                    fields = dict(
+                        policy=args.policy.name,
+                        policy_sha256=sha256(args.policy),
+                        stand_only=args.stand_only,
+                    )
+                events.emit(
+                    "SYSTEM",
+                    args.command,
+                    "startup",
+                    "INFO",
+                    f"{args.command} started",
+                    **fields,
+                )
+            if (
+                args.command == "producer"
+                and not worker
+                and os.getenv("IRMV_DDS_LAUNCHER")
+            ):
+                return _isolated(os.environ["IRMV_DDS_LAUNCHER"], argv, args, events)
+            options = vars(args).copy()
+            options.pop("command")
+            options.pop("log_format")
+            if args.command == "producer":
+                from .sdk_producer import run_producer
+
+                result = run_producer(
+                    **options,
+                    events=events,
+                    endpoint=os.environ["_IRMV_XR_ENDPOINT"] if worker else None,
+                )
+            elif args.command == "sim":
+                from .runtime import run_sim
+
+                result = run_sim(**options, events=events)
+            else:
+                from .publish import ensure_calibration, RobotModel
+
+                path = ensure_calibration(
+                    RobotModel(), force=True, height=args.height, events=events
+                )
+                result = dict(status="PASS", calibration=str(path))
+            if args.log_format == "json":
+                print(json.dumps(result))
+            return (
+                0
+                if result["status"] == "PASS"
+                else 130
+                if result["status"] == "INTERRUPTED"
+                else 1
             )
-            p.add_argument("--bind", default="tcp://*:28701")
-            p.add_argument("--controller-bind", default="tcp://*:5592")
-            p.add_argument("--hz", type=float, default=50)
-            p.add_argument("--calibration", type=Path)
-    p = sub.add_parser(
-        "sdk-producer",
-        help="Run an ONNX policy as an SDK external producer over DDS",
-    )
-    p.add_argument(
-        "--policy",
-        type=Path,
-        help="Override the frozen ONNX policy; use its companion .yaml when present",
-    )
-    p.add_argument("--connect", required=True, help="Reference ZMQ publisher address")
-    p.add_argument("--domain", type=int, required=True, help="DDS domain")
-    p.add_argument(
-        "--layout",
-        type=Path,
-        required=True,
-        help=(
-            "JSON ordered SDK joint-name list; for the fixed-neck SDK use "
-            "configs/irmv_fixed_neck.layout.json"
-        ),
-    )
-    p.add_argument("--seconds", type=float, default=0)
-    p.add_argument(
-        "--log-format",
-        choices=["human", "json"],
-        default="human",
-        help="Show operator status changes (default) or verbose JSON evidence",
-    )
-    p = sub.add_parser("sdk-stand", help="Stand until PICO X starts live tracking")
-    p.add_argument("--connect", default="tcp://127.0.0.1:28701", help="PICO ZMQ publisher address")
-    p.add_argument("--config", type=Path, required=True, help="SDK run.json")
-    p.add_argument(
-        "--policy",
-        type=Path,
-        help="Override the frozen ONNX policy; use its companion .yaml when present",
-    )
-    p.add_argument("--domain", type=int, help="Override the configured DDS domain")
-    p.add_argument("--seconds", type=float, default=0, help="Run until Ctrl+C by default")
-    p.add_argument("--log-format", choices=["human", "json"], default="human")
-    p = sub.add_parser("calibrate-pico")
-    p.add_argument(
-        "--height", type=float, required=True, help="Operator measured height, meters"
-    )
-    p.add_argument("--output", type=Path)
-    p.add_argument("--samples", type=int, default=60)
-    p.add_argument("--timeout", type=float, default=30)
-    args = vars(parser.parse_args())
-    command = args.pop("command")
-    if args.get("video"):
-        os.environ.setdefault("MUJOCO_GL", "egl")
-    if command == "sdk-stand":
-        from .sdk_producer import run_sdk_stand
+        except (KeyboardInterrupt, EOFError):
+            events.emit("REQUEST", args.command, "cancel", "INFO", "Shutdown requested")
+            return 130
+        except Exception as exc:
+            events.emit(
+                "HEALTH",
+                args.command,
+                "failure",
+                "ERROR",
+                f"{args.command} failed: {exc}",
+            )
+            return 1
+        finally:
+            if not worker:
+                events.emit(
+                    "SYSTEM",
+                    args.command,
+                    "shutdown",
+                    "INFO",
+                    f"{args.command} stopped",
+                )
 
-        result = run_sdk_stand(**args)
-    elif command == "prepare":
-        from .robot import prepare
 
-        result = prepare()
-    elif command == "sdk-producer":
-        from .robot import Robot
-        from .sdk_producer import run_sdk_producer
-
-        result = run_sdk_producer(Robot(policy=args.pop("policy")), **args)
-    else:
-        from .robot import Robot, RobotModel
-
-        robot = RobotModel() if command in {"publish", "calibrate-pico"} else Robot()
-        if command == "replay":
-            from .runtime import replay
-
-            result = replay(robot, **args)
-        elif command == "sim":
-            from .runtime import stream_simulation
-
-            result = stream_simulation(robot, **args)
-        elif command == "publish":
-            from .publish import publish
-
-            result = publish(robot, **args)
-        else:
-            from .publish import calibrate_pico
-
-            result = calibrate_pico(robot, **args)
-    print(json.dumps(result, indent=2, ensure_ascii=False))
-    if result.get("status") != "PASS":
-        raise SystemExit(1)
+def entrypoint():
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    return main()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(entrypoint())

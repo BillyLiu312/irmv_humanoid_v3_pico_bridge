@@ -86,11 +86,39 @@ For same-host SDK development, run both processes in the current namespace. For 
 
 Preserve the current handoff rule: a new X after bridge startup can prepare live targets before SDK selection; operators should select standing first. Do not confuse ownership with reference selection. Reset policy history on runtime replacement or a new motion segment. Ownership loss invalidates holds but does not itself toggle X. With fresh live data, unarmed publication can resume without another X; after explicit pause a new X is required. Only SDK operator selection can restore execution after disengagement.
 
+## Runtime health and event log
+
+Design from the operator's two questions: is fresh motion arriving, and are control targets completing on time? `health.py` evaluates those two streams. `events.py` delivers sparse events. Neither module commands the robot, changes a deadline or decides whether to hold. No new service, command or threshold flags.
+
+| Stream | Successful progress | Warn when either condition holds |
+| --- | --- | --- |
+| `INPUT` | First local observation of a distinct XR body sample | At least 5 completed intervals **over 30 ms** ending in the last second, or **80 ms or more** without a fresh sample |
+| `CONTROL` | A policy tick completes with a successful target write to DDS or local simulation | At least 5 completed intervals **over 25 ms** ending in the last second, or a single interval **over 50 ms**, including unfinished work |
+
+Use host monotonic timestamps, the rolling interval `(now - 1 s, now]` and bounded counters. Evaluate open gaps independently of the next completion. Start input timing after the first sample, control timing when regular inference is expected. Reset on intentional suspension or source change. Do not expect PICO during stand-only or replay. Do not score wall-time cadence in unpaced simulation, while waiting for prerequisites, during intentional pauses or while replaying a held target. Still report actual faults and state transitions.
+
+The XR binding returns the latest body snapshot, not a packet counter. A repeated timestamp is not progress. Reset on timestamp rollback. With no reliable sample identity, state the limitation once and report explicit tracking loss; never infer loss from a stationary pose. These are observed gaps, not headset network loss or one-way latency. Control cadence includes scheduling and write time; do not label it ONNX execution time.
+
+**Localize without adding timers.** Track only the current operation and last successful checkpoint. The capture process identifies XR read, IK and reference publication; the consumer identifies reference availability, SDK feedback, inference and target write. Tag explicit failures at their source. On a stall give the last observed checkpoint or outstanding operation, not a guessed root cause. If only the output is late, do not accuse the network or policy. A failure of an upstream prerequisite should not also produce a downstream missing-output warning. A successful DDS write is not proof of execution.
+
+**Alert contract.** Print `[WARNING]` or `[ERROR]` followed by a space and one short sentence naming the affected operation and the specific fault or measured threshold violation. Keep the prefix even without color. No separate heading, impact statement or troubleshooting advice. Mirror the line in an open viewer. Alert once on entry, escalate immediately on actual failure, and report recovery with duration after two healthy seconds. No per-tick repeats. Ending a mode is not recovery.
+
+```text
+[WARNING] No new PICO body frame for 86 ms (limit: 80 ms).
+[ERROR] IK returned non-finite joint positions.
+[WARNING] 6 control cycles exceeded 25 ms in the last second.
+[ERROR] Failed to publish ExternalTarget: DDS writer closed.
+```
+
+Record the same severity, component, operation and confirmed effects in the structured event. A threshold crossing alone does not prove disconnection. Log requests separately from outcomes; never infer a remote operator's key press from SDK feedback.
+
+**Event-only evidence.** Write one private JSONL file per run under `$XDG_STATE_HOME/irmv-teleop/events/` (default `~/.local/state/irmv-teleop/events/`); show the path once. Each event has UTC time, monotonic elapsed time, run ID, category (`SYSTEM`, `REQUEST`, `STATE`, `HEALTH`), component, operation, level and reason. Add only relevant scalar context, such as mode, model identity, transition, threshold, observed value, effect or duration. Include startup/shutdown, calibration outcomes, requests, rejected or completed switches, ownership and hold transitions, faults and recovery. No healthy heartbeats, periodic summaries, per-frame arrays, motion files or target dumps. Calibration is application state, not a log. A quiet hour adds zero rows. Use one bounded asynchronous writer outside control locks. Surface overflow or disk failure once via stderr, count dropped events and bound shutdown drain time.
+
 ## Lockstep simulation and acceptance
 
 Local `sim` uses the same observation, policy and target math, but writes MuJoCo PD directly. Each tick consumes one observation and advances exactly four 5 ms physics steps with one target. Viewer and pacing cannot skip or add simulated ticks. `--stand-only` uses ONNX `q0` as the fixed reference. Live starts standing and switches on X; freeze local physics on explicit live pause, loss of usable input or tracking failure. Resume with valid input and reset history; a fall requires explicit reset. No SDK authority semantics in this backend.
 
-`--motion` takes an external NPZ in the existing `fps`, `joint_names`, `joint_pos`, `body_pos_w`, `body_quat_w` format (pelvis first). Resample by index at 50 Hz with quaternion SLERP, initialize pose and velocity from the clip and use consecutive 12-frame windows. Stop before incomplete windows. No live buffer, DDS, wall-time indexing or PICO. Retain reference, state, action, target and failure metrics for repeatability. Compare repeated runs on the same CPU/software stack, with and without rendering. Separately check FK, joint signs, foot contacts, PD saturation and a training-supplied numerical reference before declaring a baseline validated.
+`--motion` takes an external NPZ in the existing `fps`, `joint_names`, `joint_pos`, `body_pos_w`, `body_quat_w` format (pelvis first). Resample by index at 50 Hz with quaternion SLERP, initialize pose and velocity from the clip and use consecutive 12-frame windows. Stop before incomplete windows. No live buffer, DDS, wall-time indexing or PICO. Compare reference, state, action and target traces in the test harness only, not in normal event logs or automatic captures. Compare repeated runs on the same CPU/software stack, with and without rendering. Separately check FK, joint signs, foot contacts, PD saturation and a training-supplied numerical reference before declaring a baseline validated.
 
 Use an external training-supplied v1 policy, matched model profile, golden observation/action arrays and an NPZ long enough for 10 seconds plus lookahead (at least 512 resampled frames including the final comparison window). Compare actions with `atol=2e-4, rtol=1e-4`. Require 500 policy ticks and 2,000 physics steps, finite state, no tracking failure under existing height/tilt thresholds and repeatable action, target and state traces for that clip. Without matched inputs, report numerical acceptance as unverified, not passed.
 

@@ -10,7 +10,7 @@ import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 
-from .paths import CONFIG, ROOT
+from . import paths as _paths  # noqa: F401 - register pinned sim2real checkout
 from sim2real.rl_policy.utils.motion import MotionData
 from sim2real.rl_policy.utils.motion_buffer import RealtimeMotionBuffer
 
@@ -52,28 +52,38 @@ def _strict_reference_publish_ns(value):
 
 
 class MotionClip:
-    def __init__(self, robot, path=None):
+    def __init__(self, robot, path):
         self.robot = robot
-        self.path = (
-            path or (ROOT / CONFIG["motion_dir"] / CONFIG["default_motion"]).resolve()
-        )
-        with np.load(self.path, allow_pickle=False) as a:
-            if a["joint_names"].tolist() != robot.names:
+        self.path = path
+        with np.load(path, allow_pickle=False) as a:
+            names = a["joint_names"].tolist()
+            if len(names) != 25 or set(names) != set(robot.names):
                 raise ValueError(
-                    "Reference joint_names must match the policy's 25-joint order"
+                    "Motion joint_names must cover the 25 description joints"
                 )
-            fps = float(a["fps"].reshape(-1)[0])
-            q = a["joint_pos"].astype(np.float64)
+            if "body_names" in a and a["body_names"][0] != robot.root_body:
+                raise ValueError("Motion body 0 must be pelvis")
+            fps = float(a["fps"].item())
+            q = a["joint_pos"][:, [names.index(n) for n in robot.names]].astype(
+                np.float64
+            )
             p = a["body_pos_w"][:, 0].astype(np.float64)
             quat = a["body_quat_w"][:, 0].astype(np.float64)
         if (
             not all(np.isfinite(x).all() for x in [q, p, quat])
             or len(q) < 3
+            or not np.isfinite(fps)
             or fps <= 0
+            or q.shape != (len(q), 25)
+            or p.shape != (len(q), 3)
+            or quat.shape != (len(q), 4)
+            or not np.allclose(np.linalg.norm(quat, axis=1), 1, atol=0.01)
         ):
             raise ValueError("Invalid motion file")
         src_times = np.arange(len(q)) / fps
         ts = np.arange(int(np.floor(src_times[-1] / 0.02)) + 1) * 0.02
+        if len(ts) < 12:
+            raise ValueError("Motion requires at least 12 resampled frames")
         self.q = np.stack([np.interp(ts, src_times, q[:, j]) for j in range(25)], -1)
         self.p = np.stack([np.interp(ts, src_times, p[:, j]) for j in range(3)], -1)
         self.quat = Slerp(src_times, Rotation.from_quat(quat, scalar_first=True))(
@@ -117,7 +127,9 @@ class MotionClip:
         }
 
     def window(self, frame):
-        idx = np.clip(np.arange(frame, frame + 12), 0, len(self) - 1)
+        if not 0 <= frame <= len(self) - 12:
+            raise ValueError("Incomplete reference window")
+        idx = np.arange(frame, frame + 12)
         # Only root FK is consumed by this joint-interface policy.
         B = len(self.robot.bodies)
         bp = np.zeros((1, 12, B, 3), dtype=np.float32)
@@ -141,7 +153,13 @@ class MotionStream(RealtimeMotionBuffer):
     REFERENCE_TIMEOUT_NS = 150_000_000
 
     def __init__(
-        self, robot, connect=None, tolerance_s=0.04, track_freshness=False, *, pico_after_ns=None
+        self,
+        robot,
+        connect=None,
+        tolerance_s=0.04,
+        track_freshness=False,
+        *,
+        pico_after_ns=None,
     ):
         self.expected_joints, self.expected_bodies = robot.names, robot.bodies
         self.track_freshness = bool(track_freshness)
@@ -170,7 +188,7 @@ class MotionStream(RealtimeMotionBuffer):
         if joint_names is not None and joint_names != self.expected_joints:
             raise ValueError("Stream joint_names differ from IRMV policy order")
         if body_names is not None and body_names != self.expected_bodies:
-            raise ValueError("Stream body_names differ from IRMV frozen model")
+            raise ValueError("Stream body_names differ from IRMV description")
         return super()._set_layout_locked(
             joint_names=joint_names, body_names=body_names
         )
@@ -184,7 +202,7 @@ class MotionStream(RealtimeMotionBuffer):
         if payload.get("joint_names") != self.expected_joints:
             raise ValueError("Stream joint_names differ from IRMV policy order")
         if payload.get("body_names") != self.expected_bodies:
-            raise ValueError("Stream body_names differ from IRMV frozen model")
+            raise ValueError("Stream body_names differ from IRMV description")
         expected = {
             "joint_pos": (25,),
             "body_pos_w": (len(self.expected_bodies), 3),
@@ -252,7 +270,9 @@ class MotionStream(RealtimeMotionBuffer):
                 payload.get("motion_first_frame", payload.get("first_frame", False))
             )
             if self._pico_after_ns is not None:
-                start = _strict_integral(payload.get("pico_start_ns", 0), "pico_start_ns")
+                start = _strict_integral(
+                    payload.get("pico_start_ns", 0), "pico_start_ns"
+                )
                 if not self._pico_after_ns < start <= publish_ns:
                     return
                 if self._pico_start_ns is not None and start < self._pico_start_ns:
@@ -341,10 +361,12 @@ class MotionStream(RealtimeMotionBuffer):
 
     def diagnostics(self):
         with self._reference_lock:
-            return dict(reference_seq=self._last_reference_seq,
-                        publish_ns=self._last_reference_publish_ns,
-                        generation=self._reference_generation,
-                        pico_start_ns=self._pico_start_ns)
+            return dict(
+                reference_seq=self._last_reference_seq,
+                publish_ns=self._last_reference_publish_ns,
+                generation=self._reference_generation,
+                pico_start_ns=self._pico_start_ns,
+            )
 
     @property
     def activation(self):
@@ -355,7 +377,11 @@ class MotionStream(RealtimeMotionBuffer):
     def hold_guard(self, activation, now_ns, monotonic_ns):
         with self._reference_lock:
             _, ready = self._reference_window_ready_locked(now_ns, monotonic_ns)
-            yield not ready and not self._reference_paused and activation == self.activation
+            yield (
+                not ready
+                and not self._reference_paused
+                and activation == self.activation
+            )
 
     def reference_status(self, now_ns: int) -> str:
         """Describe an unavailable reference without changing its admission state."""

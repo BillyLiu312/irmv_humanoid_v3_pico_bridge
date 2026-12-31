@@ -4,7 +4,7 @@
 set -euo pipefail
 project_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$project_root"
-uv sync --frozen --python 3.10
+uv sync --frozen --python 3.10 --inexact
 case $(uname -m) in
   x86_64) sdk_suffix='' ;;
   aarch64) sdk_suffix='/aarch64' ;;

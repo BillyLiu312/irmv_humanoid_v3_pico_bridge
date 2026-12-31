@@ -1,25 +1,5 @@
 {
-  "run_id": "description_aligned_rubber_hands_s0_20261210",
-  "training_run": "../PartyMimic/logs/irmv_general_wbc/description_aligned_rubber_hands_s0_20261210",
-  "motion_dir": "artifacts/motions",
-  "training_motion_dir": "../PartyMimic/data/r2r_output/lafan_description_aligned_20261210",
-  "default_motion": "walk1_subject1.npz",
-  "policy_sha256": "4a7e36b746a43d75784427e10a41ebd31e462c7f196f95b2f0d0bd98019ccece",
   "sim2real_commit": "bb9ceee1d8d02e1c661caec966de8b2b582e0a7d",
   "gmr_commit": "235b0558db3473c18ba818565701a551542831d8",
-  "policy_dt_s": 0.02,
-  "physics_dt_s": 0.005,
-  "motion_tolerance_s": 0.04,
-  "motion_connect": "tcp://127.0.0.1:28701",
-  "pico_controller_connect": "tcp://127.0.0.1:5592",
-  "github_repository": "BillyLiu312/irmv_humanoid_v3_pico_bridge",
-  "artifact_release": "irmv_humanoid_v3_description_20261210",
-  "artifact_archive": "irmv_humanoid_v3_description_20261210_deploy.tar.gz",
-  "artifact_bundle_sha256": "169aaa526500e90e6ba5beb69bd16ba8d68d60344a09e4cd2bc87c65bbc764a8",
-  "robot_urdf_sha256": "3936be285093f9910c323ab7d32c0f85f7e90ad7ad62d74c7f8a125888bef39f",
-  "robot_mjcf_sha256": "a41c25188c02cd30652e8f6d397114e9703812dcac99c24d8368055b7c3e2efd",
-  "resolved_parameters_sha256": "2e81218e877ece2e7f82092da0a66606571653c050d2147b0d3124d2195232a7",
-  "embodiment": "Existing IRMV connectors and G1 rubber palms; original collision/inertia/hip frames; cloud joint/link names and three wrist signs",
-  "description_commit": "42c884ad1f09a1784c6a774aa6c6131aa504891d",
-  "root_body": "pelvis"
+  "description_commit": "f1df30881991ddc33ce5fae8efd7ece7370d271f"
 }

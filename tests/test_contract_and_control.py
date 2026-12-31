@@ -3,9 +3,8 @@ import json
 import numpy as np
 import pytest
 
-from irmv_teleop.paths import POLICY, CONFIG, require_artifacts
-from irmv_teleop.robot import Robot, RobotModel, MuJoCoRobotIO
-from irmv_teleop.motion import MotionClip, MotionStream
+from irmv_teleop.robot import RobotModel, MuJoCoRobotIO
+from irmv_teleop.motion import MotionStream
 from irmv_teleop.policy import TrackingPolicy
 from irmv_teleop.retarget import (
     calibration_pose,
@@ -15,41 +14,7 @@ from irmv_teleop.retarget import (
 )
 
 
-@pytest.fixture(scope="module")
-def robot():
-    return Robot()
-
-
-def test_exported_numerical_sample(robot):
-    import onnxruntime as ort
-
-    sample = np.load(POLICY.with_suffix(".check.npz"))
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 2
-    session = ort.InferenceSession(
-        str(POLICY), sess_options=options, providers=["CPUExecutionProvider"]
-    )
-    output = session.run(None, {x.name: sample[x.name] for x in session.get_inputs()})[
-        0
-    ]
-    np.testing.assert_allclose(output, sample["action"], atol=2e-4, rtol=1e-4)
-
-
-@pytest.mark.parametrize(
-    "key", ["robot_urdf_sha256", "robot_mjcf_sha256", "resolved_parameters_sha256"]
-)
-def test_rejects_robot_assets_mismatched_with_policy(monkeypatch, key):
-    monkeypatch.setitem(CONFIG, key, "0" * 64)
-    with pytest.raises(ValueError, match="policy embodiment"):
-        RobotModel()
-    with pytest.raises(ValueError, match="policy embodiment"):
-        require_artifacts()
-
-
-def test_retarget_without_policy_files(tmp_path, monkeypatch):
-    from irmv_teleop import paths
-
-    monkeypatch.setattr(paths, "POLICY", tmp_path / "absent.onnx")
+def test_retarget_without_policy_files(tmp_path):
     model = RobotModel()
     pose, height = calibration_pose(model, arms_down=True)
     frame = robot_as_human(model, pose)
@@ -57,49 +22,9 @@ def test_retarget_without_policy_files(tmp_path, monkeypatch):
     make_calibration(model, frame, height, path)
     payload = Retargeter(model, path).payload(frame, seq=1)
     np.testing.assert_allclose(payload["joint_pos"], pose[7:], atol=1e-4)
-    with pytest.raises(RuntimeError, match="deployment bundle"):
-        Robot()
 
 
-def test_explicit_policy_uses_companion_yaml_and_skips_pinned_hash(
-    tmp_path, monkeypatch
-):
-    custom = tmp_path / "candidate.onnx"
-    custom.write_bytes(b"policy placeholder")
-    monkeypatch.setitem(CONFIG, "policy_sha256", "0" * 64)
-    with pytest.raises(ValueError, match="Policy hash"):
-        require_artifacts()
-    model, deploy = require_artifacts(custom)
-    assert model == custom.absolute()
-    assert deploy == POLICY.with_suffix(".yaml")
-    companion = tmp_path / "candidate.yaml"
-    companion.write_text(POLICY.with_suffix(".yaml").read_text())
-    model, deploy = require_artifacts(custom)
-    assert model == custom.absolute()
-    assert deploy == companion.absolute()
-    with pytest.raises(FileNotFoundError, match="ONNX policy"):
-        require_artifacts(tmp_path / "missing.onnx")
-
-
-def test_policy_argument_selects_the_onnx_file(tmp_path, robot):
-    clip = MotionClip(robot)
-    io = MuJoCoRobotIO(robot)
-    io.reset(*clip.state(0))
-    custom = tmp_path / "candidate.onnx"
-    custom.write_bytes(POLICY.read_bytes())
-    policy = TrackingPolicy(robot, io, clip.window(0), policy=custom)
-    assert policy.policy_path == custom.absolute()
-    action, target = policy.target(clip.window(0))
-    assert action.shape == (25,) and target.shape == (25,)
-    np.testing.assert_allclose(target, robot.q0 + robot.scale * action)
-    with pytest.raises(FileNotFoundError, match="candidate.onnx"):
-        TrackingPolicy(
-            robot, io, clip.window(0), policy=tmp_path / "missing" / "candidate.onnx"
-        )
-
-
-def test_upstream_observation_layout_and_action_feedback(robot):
-    clip = MotionClip(robot)
+def test_upstream_observation_layout_and_action_feedback(robot, clip):
     io = MuJoCoRobotIO(robot)
     io.reset(*clip.state(0))
     policy = TrackingPolicy(robot, io, clip.window(0))
@@ -137,8 +62,7 @@ def test_upstream_observation_layout_and_action_feedback(robot):
     )
 
 
-def test_online_time_window_and_disconnect_hold(robot):
-    clip = MotionClip(robot)
+def test_online_time_window_and_disconnect_hold(robot, clip):
     stream = MotionStream(robot)
     origin = 1_000_000_000_000
     for f in range(14):
@@ -197,7 +121,9 @@ def test_pico_preparation_precedes_capture_timeout(tmp_path, monkeypatch):
 
     device = SimpleNamespace(read=read, close=lambda: None)
     monkeypatch.setattr(publish, "PicoInput", lambda: device)
-    monkeypatch.setattr(publish, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep))
+    monkeypatch.setattr(
+        publish, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep)
+    )
     publish.calibrate_pico(
         robot, height=height, output=tmp_path / "pose.json", samples=2, timeout=1
     )
@@ -316,12 +242,3 @@ def test_local_pico_adapter_matches_upstream_transform():
     assert pico.read() is None
     raw[0, 0] += 0.1
     assert pico.read(fresh_only=True) is not None
-
-
-def test_shipped_sdk_layout_matches_the_frozen_policy(robot):
-    from irmv_teleop.paths import ROOT
-
-    layout = json.loads((ROOT / "configs/irmv_fixed_neck.layout.json").read_text())
-    # The policy now uses the description names; the shipped SDK layout must be
-    # exactly the policy order, or the producer would refuse the run.
-    assert layout == robot.names

@@ -1,35 +1,31 @@
-from __future__ import annotations
+"""Owned, host-side XR process. Only local live drivers start this module."""
 
+from contextlib import contextmanager
 import json
-import time
+import os
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 
 import numpy as np
 import zmq
 from scipy.spatial.transform import Rotation
 
-from .motion import MotionClip
-from .paths import ROOT, write_json
-from .retarget import (
-    PicoInput,
-    Retargeter,
-    calibration_pose,
-    make_calibration,
-    robot_as_human,
-)
-from sim2real.utils.common import PicoControllerStateMessage
+from .motion import MotionStream
+from .retarget import CORRESPONDENCE, PicoInput, Retargeter, make_calibration
+from .robot import RobotModel
 
 
-def calibrate_pico(robot, *, height, output=None, samples=60, timeout=30):
-    output = Path(output or ROOT / "configs/xrobot_to_irmv.calibrated.json")
+def calibrate_pico(robot, *, height, output, samples=60, timeout=30):
     device = PicoInput()
     frames = []
     try:
-        print("Stand upright with straight legs and both arms hanging straight down.", flush=True)
         for remaining in (3, 2, 1):
-            print(f"Calibration starts in {remaining}...", flush=True)
+            print(f"Calibration starts in {remaining}...", file=sys.stderr, flush=True)
             time.sleep(1)
-        print("Collecting calibration. Keep still.", flush=True)
         deadline = time.monotonic() + timeout
         while len(frames) < samples and time.monotonic() < deadline:
             frame = device.read(fresh_only=True)
@@ -39,266 +35,330 @@ def calibrate_pico(robot, *, height, output=None, samples=60, timeout=30):
     finally:
         device.close()
     if len(frames) < samples:
-        raise TimeoutError("Insufficient Pico body frames for calibration")
+        raise TimeoutError(
+            "Insufficient distinct PICO frames; retry irmv-teleop calibrate"
+        )
     averaged = {}
     for name in frames[0]:
         pos = np.asarray([f[name][0] for f in frames])
         rotations = Rotation.from_quat([f[name][1] for f in frames], scalar_first=True)
+        mean = rotations.mean()
         if (
             np.linalg.norm(pos.std(axis=0)) > 0.025
-            or np.max((rotations.mean().inv() * rotations).magnitude()) > 0.2
+            or np.max((mean.inv() * rotations).magnitude()) > 0.2
         ):
             raise ValueError(
-                f"Calibration motion detected at {name}; keep still and retry"
+                f"Calibration movement at {name}; keep still and retry irmv-teleop calibrate"
             )
         averaged[name] = [
             pos.mean(axis=0).tolist(),
-            rotations.mean().as_quat(scalar_first=True).tolist(),
+            mean.as_quat(scalar_first=True).tolist(),
         ]
-    cfg = make_calibration(robot, averaged, height, output)
-    write_json(
-        output.with_suffix(".capture.json"),
-        {"source": "Pico XRoboToolkit", "samples": samples, "body_poses": averaged},
-    )
-    return {
-        "status": "PASS",
-        "calibration": str(output),
-        "metadata": cfg["irmv_calibration"],
-    }
+    make_calibration(robot, averaged, height, output)
 
 
-def publish(
-    robot,
-    *,
-    source="replay",
-    motion=None,
-    bind="tcp://*:28701",
-    controller_bind="tcp://*:5592",
-    seconds=0,
-    start=0,
-    hz=50,
-    calibration=None,
-    viewer=False,
-    port=8081,
-    output=None,
-):
-    if hz <= 0:
-        raise ValueError("publish frequency must be positive")
-    context = zmq.Context.instance()
-    socket = context.socket(zmq.PUB)
-    socket.setsockopt(zmq.LINGER, 0)
-    socket.bind(bind)
-    buttons_socket = context.socket(zmq.PUB)
-    buttons_socket.setsockopt(zmq.LINGER, 0)
-    buttons_socket.bind(controller_bind)
-    device = retarget = clip = None
-    view = None
-    if source == "replay":
-        clip = MotionClip(robot, motion)
-    elif source == "synthetic":
-        cal_path = ROOT / "configs/xrobot_to_irmv.synthetic.json"
-        qpos, height = calibration_pose(robot)
-        human = robot_as_human(robot, qpos)
-        make_calibration(robot, human, height, cal_path, synthetic=True)
-        retarget = Retargeter(robot, cal_path, allow_synthetic=True)
-        clip = MotionClip(robot, motion)
-        # Virtual body tracking follows a recorded IRMV pose; no real Pico evidence.
-        initial, _ = clip.state(int(start / 0.02))
-        retarget.gmr.configuration.update(initial)
-    else:
-        path = Path(calibration or ROOT / "configs/xrobot_to_irmv.calibrated.json")
-        if not path.is_file():
-            raise FileNotFoundError("Run calibrate-pico before live publishing")
-        retarget = Retargeter(robot, path)
-        device = PicoInput()
-    if viewer:
-        from .robot import MuJoCoRobotIO
-        from .runtime import viewer_for
-
-        reference_io = MuJoCoRobotIO(robot)
-        view = viewer_for(robot, reference_io, port)
-    print(
-        f"Publishing IRMV {source} at {hz:g} Hz on {bind}; no hardware commands",
-        flush=True,
-    )
-    time.sleep(0.5)  # ZMQ subscription handshake.
-    begin = time.perf_counter()
-    deadline = begin
-    seq = 0
-    paused = source == "pico"
-    pico_start_ns = 0
-    previous_x = False
-    pico_status = None
-    last = None
-    disconnected = False
-    gap = {}
-    anchor = None
-    times = []
-    output = Path(output or ROOT / f"reports/publish_{source}.json")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    capture = output.with_suffix(".jsonl").open("w") if source == "pico" else None
+def _compatible(path, robot):
     try:
-        while seconds <= 0 or time.perf_counter() - begin < seconds:
-            t0 = time.perf_counter()
-            preview_qpos = None
-            buttons = {n: False for n in "ABXY"}
-            if source == "replay":
-                f = int((time.perf_counter() - begin + start) / 0.02)
-                if f >= len(clip):
-                    break
-                payload = clip.payload(f)
-            else:
-                if device is None:
-                    f = int((time.perf_counter() - begin + start) / 0.02)
-                    if f >= len(clip):
-                        break
-                    qpos, _ = clip.state(f)
-                    human = robot_as_human(robot, qpos)
-                    received = time.time_ns()
-                else:
-                    human = device.read()
-                    received = time.time_ns()
-                    buttons = device.buttons()
-                    if buttons["X"] and not previous_x:
-                        paused = not paused
-                        if not paused:
-                            pico_start_ns = received
-                            anchor = None
-                    previous_x = buttons["X"]
-                    status = (human is not None, paused)
-                    if status != pico_status:
-                        pico_status = status
-                        if human is None:
-                            state = "NO BODY DATA"
-                            hint = (
-                                "Check headset connection and full-body tracking. "
-                                f"X gate is {'paused' if paused else 'open'}."
-                            )
-                        elif paused:
-                            state = "PREVIEW ONLY"
-                            hint = "Body tracking received; press PICO controller X to stream."
-                        else:
-                            state = "LIVE"
-                            hint = (
-                                "Body tracking received; publishing reference frames."
-                            )
-                        print(f"[PICO] {state} — {hint}", flush=True)
-                message = PicoControllerStateMessage(
-                    timestamp_ns=time.time_ns(), **buttons
-                )
-                buttons_socket.send(message.to_bytes())
-                if human is None:
-                    if not disconnected:
-                        gap = dict(body_loss_ns=received, body_loss_reason=device.body_status)
-                        print(f"[PICO] WARNING body data {device.body_status} at {received}", flush=True)
-                    disconnected = True
-                    anchor = None
-                    time.sleep(0.01)
-                    deadline = time.perf_counter()
-                    continue
-                if paused:
-                    if last is None:
-                        payload = retarget.payload(human, seq=seq, received_ns=received)
-                    else:
-                        payload = dict(last)
-                        payload["motion_first_frame"] = False
-                    payload["paused"] = True
-                    if view is not None:
-                        preview_qpos = (
-                            retarget.step(human)
-                            if last is not None
-                            else payload["qpos"]
-                        )
-                else:
-                    payload = retarget.payload(human, seq=seq, received_ns=received)
-                # Keep xy/yaw continuous after unpause; retain original vertical motion.
-                if source == "pico" and not paused:
-                    raw_q = np.asarray(payload["qpos"])
-                    if anchor is None:
-                        if last is None:
-                            anchor = (np.zeros(3), Rotation.identity(), np.zeros(3))
-                        else:
-                            prev_q = np.asarray(last["qpos"])
-                            yaw0 = Rotation.from_quat(
-                                raw_q[3:7], scalar_first=True
-                            ).as_euler("xyz")[2]
-                            yaw1 = Rotation.from_quat(
-                                prev_q[3:7], scalar_first=True
-                            ).as_euler("xyz")[2]
-                            anchor = (
-                                np.r_[raw_q[:2], 0.0],
-                                Rotation.from_euler("z", yaw1 - yaw0),
-                                np.r_[prev_q[:2], 0.0],
-                            )
-                    src, rot, dst = anchor
-                    raw_q[:3] = rot.apply(raw_q[:3] - src) + dst
-                    raw_q[3:7] = (
-                        rot * Rotation.from_quat(raw_q[3:7], scalar_first=True)
-                    ).as_quat(scalar_first=True)
-                    bp, bq = robot.fk(raw_q)
-                    payload.update(
-                        qpos=raw_q.tolist(),
-                        body_pos_w=bp.tolist(),
-                        body_quat_w=bq.tolist(),
-                    )
-                if disconnected:
-                    payload["motion_first_frame"] = True
-                    disconnected = False
-            stamp = time.time_ns()
-            payload.update(
-                seq=seq,
-                publish_t_ns=stamp,
-                pico_recv_time_ns=received
-                if device is not None
-                else payload.get("pico_recv_time_ns", stamp),
+        config = json.loads(path.read_text())
+        meta = config["irmv_calibration"]
+        if (
+            meta["synthetic"] is not False
+            or meta["method"] != "arms-down-v1"
+            or meta["robot_model_sha256"] != robot.calibration_fingerprint
+            or config["robot_root_name"] != "pelvis"
+            or config["human_root_name"] != "Pelvis"
+        ):
+            return False
+
+        def valid(value, shape):
+            a = np.asarray(value)
+            return a.shape == shape and np.isfinite(a).all()
+
+        if not (
+            valid(meta["robot_qpos"], (32,))
+            and valid(meta["source_origin_xy"], (2,))
+            and valid(meta["source_heading_rad"], ())
+            and 0.5 < config["human_height_assumption"] < 2.5
+            and config["ground_height"] == 0
+        ):
+            return False
+        for i in (1, 2):
+            table = config[f"ik_match_table{i}"]
+            if (
+                not config[f"use_ik_match_table{i}"]
+                or set(table) != CORRESPONDENCE.keys()
+            ):
+                return False
+            for link, name in CORRESPONDENCE.items():
+                source, p, r, offset, quat = table[link]
+                scale = config["human_scale_table"][name]
+                if not (
+                    source == name
+                    and valid([p, r, scale], (3,))
+                    and scale > 0
+                    and valid(offset, (3,))
+                    and valid(quat, (4,))
+                    and abs(np.linalg.norm(quat) - 1) < 1e-5
+                ):
+                    return False
+        return True
+    except (OSError, KeyError, ValueError, TypeError):
+        return False
+
+
+def ensure_calibration(robot, *, force=False, height=None, events=None):
+    path = (
+        Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config")
+        / "irmv-teleop/calibration.json"
+    )
+    if not force and _compatible(path, robot):
+        return path
+    if not sys.stdin.isatty():
+        raise RuntimeError(
+            "Valid calibration required; run irmv-teleop calibrate in a terminal"
+        )
+    if events:
+        events.emit("REQUEST", "INPUT", "calibrate", "INFO", "Calibration requested")
+    if height is None:
+        height = float(input("Operator height in metres: "))
+    if not 0.5 < height < 2.5:
+        raise ValueError("Expected height in metres between 0.5 and 2.5")
+    if input(
+        "Stand upright, legs straight, arms hanging down. Enter to calibrate, q to cancel: "
+    ).strip():
+        raise KeyboardInterrupt
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        tmp = Path(folder) / path.name
+        calibrate_pico(robot, height=height, output=tmp)
+        if not _compatible(tmp, robot):
+            raise ValueError(
+                "Calibration validation failed; retry irmv-teleop calibrate"
             )
-            if source == "pico":
-                # Repeat the X edge so a dropped first frame cannot lose the handoff.
-                payload["pico_start_ns"] = pico_start_ns
-            socket.send_json(payload)
-            if view is not None:
-                reference_io.reset(
-                    np.asarray(
-                        payload["qpos"] if preview_qpos is None else preview_qpos
+        tmp.chmod(0o600)
+        tmp.replace(path)
+    if events:
+        events.emit("STATE", "INPUT", "calibrate", "INFO", "Calibration saved")
+    return path
+
+
+def _capture(endpoint, path):
+    with zmq.Context() as context, context.socket(zmq.PUSH) as socket:
+        socket.linger = 500
+        socket.sndtimeo = 1000
+        socket.sndhwm = 16
+        socket.connect(endpoint)
+        device = None
+        stage = "initialization"
+        try:
+            rt = Retargeter(RobotModel(), path)
+            device = PicoInput()
+            previous = bool(device.sdk.get_X_button())
+            socket.send_json({"event": "ready"})
+            active = False
+            start = seq = 0
+            last = None
+            anchor = None
+            first = True
+            last_stamp = 0
+            available = None
+            while True:
+                stage = "XR read"
+                x = bool(device.sdk.get_X_button())
+                if x and not previous:
+                    active = not active
+                    start = time.time_ns()
+                    first = True
+                    socket.send_json({"event": "start" if active else "pause"})
+                previous = x
+                frame = device.read(fresh_only=True)
+                if frame is None:
+                    if device.body_status == "unavailable" and available is not False:
+                        socket.send_json({"event": "unavailable"})
+                        available = False
+                    time.sleep(0.002)
+                    continue
+                now = time.monotonic_ns()
+                received = time.time_ns()
+                stamp = device.body_timestamp_ns
+                if last_stamp and stamp < last_stamp:
+                    first = True
+                last_stamp = stamp
+                available = True
+                socket.send_json({"event": "sample", "time": now, "stamp": stamp})
+                if not active:
+                    continue
+                stage = "IK"
+                q = rt.step(frame)
+                if first:
+                    anchor = None
+                    if last is not None:
+                        yaw = Rotation.from_quat(
+                            [last[3:7], q[3:7]], scalar_first=True
+                        ).as_euler("xyz")[:, 2]
+                        anchor = (
+                            q[:2].copy(),
+                            Rotation.from_euler("z", yaw[0] - yaw[1]),
+                            last[:2].copy(),
+                        )
+                if anchor is not None:
+                    src, rot, dst = anchor
+                    q[:2] = rot.apply(np.r_[q[:2] - src, 0])[:2] + dst
+                    q[3:7] = (
+                        rot * Rotation.from_quat(q[3:7], scalar_first=True)
+                    ).as_quat(scalar_first=True)
+                pos, quat = rt.robot.fk(q, rt.data)
+                stage = "reference publication"
+                socket.send_json(
+                    dict(
+                        event="frame",
+                        seq=seq,
+                        publish_t_ns=time.time_ns(),
+                        pico_recv_time_ns=received,
+                        joint_pos=q[7:].tolist(),
+                        body_pos_w=pos.tolist(),
+                        body_quat_w=quat.tolist(),
+                        motion_first_frame=first,
+                        pico_start_ns=start,
+                        paused=False,
                     )
                 )
-                view.sync()
-            last = payload
-            seq += 1
-            times.append((time.perf_counter() - t0) * 1000)
-            if source == "pico":
-                row = (
-                    payload
-                    if preview_qpos is None
-                    else dict(payload, preview_qpos=np.asarray(preview_qpos).tolist())
-                )
-                row = dict(row, body_timestamp_ns=device.body_timestamp_ns,
-                           body_age_ms=device.body_age_ms, **gap)
-                if gap:
-                    row["body_loss_ms"] = (received - gap["body_loss_ns"]) / 1e6
-                    gap = {}
-                capture.write(json.dumps(row) + "\n")
-            deadline += 1 / hz
-            time.sleep(max(0, deadline - time.perf_counter()))
-    except KeyboardInterrupt:
-        pass
+                first = False
+                last = q.copy()
+                seq += 1
+        except KeyboardInterrupt:
+            return
+        except Exception as exc:
+            socket.send_json(
+                {"event": "failed", "reason": f"PICO {stage} failed: {exc}"}
+            )
+            raise SystemExit(1)
+        finally:
+            if device:
+                device.close()
+
+
+@contextmanager
+def capture_process(robot, events):
+    path = ensure_calibration(robot, events=events)
+    with tempfile.TemporaryDirectory(prefix="irmv-") as folder:
+        endpoint = f"ipc://{folder}/xr"
+        child = subprocess.Popen(
+            [sys.executable, "-m", __name__, endpoint, str(path)],
+            start_new_session=True,
+        )
+        try:
+            yield endpoint, child
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+
+
+class LiveStream(MotionStream):
+    def __init__(self, robot, endpoint, child, events):
+        super().__init__(robot, track_freshness=True, pico_after_ns=time.time_ns())
+        self.child = child
+        self.events = events
+        self.failure = None
+        self.ready = threading.Event()
+        self.stop = threading.Event()
+        self.receiver = threading.Thread(
+            target=self._receive, args=(endpoint,), daemon=True
+        )
+        self.receiver.start()
+
+    def _receive(self, endpoint):
+        try:
+            with zmq.Context() as context, context.socket(zmq.PULL) as sock:
+                sock.bind(endpoint)
+                while not self.stop.is_set():
+                    if not sock.poll(20):
+                        continue
+                    msg = sock.recv_json()
+                    event = msg.pop("event")
+                    if event == "ready":
+                        self.ready.set()
+                    elif event == "failed":
+                        raise RuntimeError(msg["reason"])
+                    elif event == "frame":
+                        if (
+                            time.time_ns() - msg["pico_recv_time_ns"]
+                            < self.REFERENCE_TIMEOUT_NS
+                        ):
+                            self.append(
+                                dict(
+                                    msg,
+                                    joint_names=self.expected_joints,
+                                    body_names=self.expected_bodies,
+                                )
+                            )
+                    elif event in ("pause", "start"):
+                        if self.events:
+                            self.events.emit(
+                                "REQUEST",
+                                "INPUT",
+                                event,
+                                "INFO",
+                                f"PICO X requested {event}",
+                            )
+                        if event == "pause":
+                            with self._reference_lock:
+                                self._reference_paused = True
+                                self._pause_count += 1
+                                self._retire_reference_locked(time.time_ns())
+                    elif self.events:
+                        if event == "sample":
+                            self.events.input_sample(msg["stamp"], msg["time"])
+                        elif event == "unavailable":
+                            self.events.input_unavailable()
+        except Exception as exc:
+            self.failure = exc
+            self.ready.set()
+
+    def check(self):
+        if self.failure:
+            raise RuntimeError(f"PICO stream: {self.failure}") from self.failure
+        if self.child and self.child.poll() is not None:
+            raise RuntimeError(
+                f"PICO publisher exited with status {self.child.returncode}"
+            )
+
+    def close(self):
+        self.stop.set()
+        self.receiver.join(timeout=2)
+        super().close()
+
+
+@contextmanager
+def live_reference(robot, events=None, *, endpoint=None):
+    if endpoint is None:
+        with capture_process(robot, events) as (address, child):
+            with _connected(robot, address, child, events) as stream:
+                yield stream
+    else:
+        with _connected(robot, endpoint, None, events) as stream:
+            yield stream
+
+
+@contextmanager
+def _connected(robot, address, child, events):
+    stream = LiveStream(robot, address, child, events)
+    try:
+        deadline = time.monotonic() + 30
+        while not stream.ready.wait(0.05):
+            stream.check()
+            if time.monotonic() >= deadline:
+                raise TimeoutError("PICO publisher initialization exceeded 30 s")
+        stream.check()
+        yield stream
     finally:
-        socket.close(0)
-        buttons_socket.close(0)
-        if view is not None:
-            view.close()
-        if device is not None:
-            device.close()
-        if capture is not None:
-            capture.close()
-    report = {
-        "status": "PASS" if seq else "FAIL",
-        "source": source,
-        "frames": seq,
-        "publish_hz": hz,
-        "mean_frame_processing_ms": float(np.mean(times)) if times else None,
-        "wall_seconds": time.perf_counter() - begin,
-        "hardware_commands": False,
-    }
-    write_json(output, report)
-    return report
+        stream.close()
+
+
+if __name__ == "__main__":
+    _capture(sys.argv[1], Path(sys.argv[2]))

@@ -1,17 +1,4 @@
-"""SDK external producer for policy tracking or a stationary policy reference.
-
-The policy producer is an unarmed source. It reads the runtime's ``RobotState``,
-validates the live runtime/layout/feedback and the PICO reference window, runs
-the frozen policy at the existing host cadence and publishes an
-``ExternalTarget`` whenever both inputs are ready. It never prepares a first
-frame, never waits for an authorization and never writes the execution command
-lane; the SDK application selects a source and enters External on its own.
-
-The transport boundary is duck typed for deterministic tests; production wraps
-the generated ``irmv.protocol.wire`` types through
-:mod:`irmv_teleop.sdk_dds`. The generated binding is imported lazily so legacy
-commands and ``--help`` do not require it.
-"""
+"""Offer unarmed ExternalTarget frames. The SDK alone selects and executes."""
 
 from __future__ import annotations
 
@@ -19,8 +6,6 @@ import hashlib
 import json
 import math
 import os
-import queue
-import threading
 import sys
 import time
 from contextlib import nullcontext
@@ -30,7 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .fps import InferenceFPS, format_fps
+from .deployment import load_deployment
 
 EXTERNAL_TARGET_PROTOCOL_VERSION = 1
 EXECUTION_PROTOCOL_VERSION = 4
@@ -41,7 +26,6 @@ REFERENCE_TIMEOUT_NS = 150_000_000
 FEEDBACK_TIMEOUT_NS = 100_000_000
 # One 260 ms reference window plus scheduling margin, never renewed by holds.
 MAX_HOLD_NS = 350_000_000
-STATE_EVIDENCE_PERIOD_NS = 1_000_000_000
 LOOP_PERIOD_S = 0.002
 
 STOP_REASON_NAMES = {
@@ -337,6 +321,8 @@ class Producer:
         target_period_us=TARGET_PERIOD_US,
         reference_timeout_ns=REFERENCE_TIMEOUT_NS,
         feedback_timeout_ns=FEEDBACK_TIMEOUT_NS,
+        events=None,
+        limits=None,
     ):
         self.robot = robot
         self.layout = layout
@@ -371,12 +357,12 @@ class Producer:
 
         self.hold_candidate = None
         self.hold_count = 0
-        self.last_send_ns = None
+        self.events = events
+        self.limits = limits
         self.next_sequence = 1
         self.last_sequence = 0
         self.next_publish_ns = 0
-        self.fps = InferenceFPS(self.target_period_ns)
-        self.next_state_evidence_ns = 0
+        self.feedback_status = None
         self.streamed = False
         self._pause_reason = None
         self._pause_reference_status = None
@@ -410,8 +396,6 @@ class Producer:
             "monotonic_ns": int(self.clock.monotonic_ns() if now is None else now),
         }
         record["wall_ns"] = self.clock.wall_ns()
-        if isinstance(self.reference, StandReference) and self.reference.stream is not None:
-            record.update(self.reference.stream.diagnostics())
         record.update(fields)
         self.logger(record)
         return record
@@ -433,7 +417,9 @@ class Producer:
             self._pause_reference_status,
         ):
             return
-        self.fps = InferenceFPS(self.target_period_ns)
+        if self.events:
+            self.events.monitor.suspend("CONTROL")
+        self.policy_generation = None
         self._pause_reason = reason
         self._pause_reference_status = reference_status
         self.last_pause_reason = reason
@@ -445,14 +431,6 @@ class Producer:
             last_observed_state_seq=self.state_seq,
             **fields,
         )
-        if reason in {"reference_timeout", "reference_gap"}:
-            self._emit(
-                "reference_timeout",
-                now_mono,
-                reason=reason,
-                last_sequence=self.last_sequence,
-                last_observed_state_seq=self.state_seq,
-            )
 
     def _mark_streaming(self, now_mono, sequence):
         resumed = self.streamed and self._pause_reason is not None
@@ -475,6 +453,8 @@ class Producer:
         runtime_id = _id_bytes(state.runtime_id)
         seq = int(state.state_seq)
         if _text_value(state.layout_id) != self.layout.layout_id:
+            self.state_valid = False
+            self._mark_paused("layout_mismatch", now_mono)
             return
         if self.state is not None:
             if runtime_id == self.state_runtime:
@@ -493,7 +473,10 @@ class Producer:
         except ValueError as exc:
             valid, invalid = False, str(exc)
 
-        if self.hold_candidate and self._tracking_context(state) != self.hold_candidate[0]:
+        if (
+            self.hold_candidate
+            and self._tracking_context(state) != self.hold_candidate[0]
+        ):
             self.hold_candidate = None
         self.seen_runtimes.add(runtime_id)
         self.state = state
@@ -503,10 +486,19 @@ class Producer:
         # Only a valid feedback snapshot advances the freshness clock.
         self.state_mono = now_mono if valid else 0
 
-        if self.next_state_evidence_ns == 0 or now_mono >= self.next_state_evidence_ns:
-            self.next_state_evidence_ns = now_mono + STATE_EVIDENCE_PERIOD_NS
-            execution_state = _enum_value(getattr(state, "execution_state", 0))
-            stop_reason = _enum_value(getattr(state, "stop_reason", 0))
+        execution_state = _enum_value(getattr(state, "execution_state", 0))
+        stop_reason = _enum_value(getattr(state, "stop_reason", 0))
+        status = (
+            runtime_id,
+            execution_state,
+            stop_reason,
+            valid,
+            _id_bytes(getattr(state, "producer_id", bytes(16))),
+            _id_bytes(getattr(state, "session_id", bytes(16))),
+            int(getattr(state, "epoch", 0)),
+        )
+        if self.feedback_status != status:
+            self.feedback_status = status
             self._emit(
                 "state_fresh" if valid else "state_invalid",
                 now_mono,
@@ -599,9 +591,7 @@ class Producer:
             if self.policy_factory is None:
                 from .policy import TrackingPolicy
 
-                self.policy = TrackingPolicy(
-                    self.robot, self.io, sample, policy=self.robot.policy_path
-                )
+                self.policy = TrackingPolicy(self.robot, self.io, sample)
             else:
                 self.policy = self.policy_factory(self.io, sample)
             self.policy.reset(sample)
@@ -626,6 +616,15 @@ class Producer:
             raise ValueError("Policy target has the wrong joint count")
         if not np.isfinite(target).all():
             raise ValueError("Policy target contains a non-finite value")
+        if self.limits is not None:
+            bad = np.flatnonzero(
+                (target < self.limits[:, 0]) | (target > self.limits[:, 1])
+            )
+            if bad.size:
+                i = bad[0]
+                raise ValueError(
+                    f"{self.robot.names[i]} target {target[i]:.4f} rad outside SDK bounds {self.limits[i]}"
+                )
         return target
 
     # -- publication ---------------------------------------------------------
@@ -647,16 +646,25 @@ class Producer:
         return True, None
 
     def _tracking_context(self, state):
-        if (_enum_value(state.execution_state) != 3
-                or _id_bytes(state.producer_id) != self.process_id):
+        if (
+            _enum_value(state.execution_state) != 3
+            or _id_bytes(state.producer_id) != self.process_id
+        ):
             return None
-        return (_id_bytes(state.runtime_id), _id_bytes(state.session_id), int(state.epoch))
+        return (
+            _id_bytes(state.runtime_id),
+            _id_bytes(state.session_id),
+            int(state.epoch),
+        )
 
     def _try_hold(self, now_mono):
         if self.hold_candidate is None:
             return False
         context, activation, live_ns, target = self.hold_candidate
-        if now_mono - live_ns >= MAX_HOLD_NS or self._tracking_context(self.state) != context:
+        if (
+            now_mono - live_ns >= MAX_HOLD_NS
+            or self._tracking_context(self.state) != context
+        ):
             return False
         stream = self.reference.stream
         if stream.reference_status(self.clock.wall_ns()) == "paused":
@@ -664,12 +672,23 @@ class Producer:
         if now_mono < self.next_publish_ns:
             return True
         guard = stream.hold_guard(activation, self.clock.wall_ns(), now_mono)
-        return self._send(target, self.state_seq, self.state_runtime, now_mono,
-                          guard, hold_since=live_ns)
+        return self._send(
+            target,
+            self.state_seq,
+            self.state_runtime,
+            now_mono,
+            guard,
+            hold_since=live_ns,
+        )
 
     def _maybe_publish(self, now_mono):
         ready, reason = self._readiness(now_mono)
         if not ready:
+            if reason == "feedback_invalid" and self._pause_reason in (
+                "layout_mismatch",
+                "state_read_failed",
+            ):
+                return
             if reason == "reference_timeout" and self._try_hold(now_mono):
                 return
             self._mark_paused(reason, now_mono)
@@ -689,19 +708,25 @@ class Producer:
             return
         generation = self.reference_sample_generation
 
+        if self.events:
+            self.events.monitor.start("CONTROL", now_mono)
+            self.events.monitor.stage = "ONNX inference"
         try:
             target = self._infer(sample)
         except Exception as exc:
             self.hold_candidate = None
-            self._emit("inference_failed", now_mono, detail=str(exc))
+            self._mark_paused("inference_failed", now_mono, detail=str(exc))
+            self.next_publish_ns = now_mono + self.target_period_ns
+            self.policy_generation = None
             return
 
         after = self.clock.monotonic_ns()
-        self.fps_report = self.fps.record(after)
         self._drain_states(after)
         fresh, current_generation = self._reference_validation(after)
         if not fresh:
-            if self._readiness(after)[1] == "reference_timeout" and self._try_hold(after):
+            if self._readiness(after)[1] == "reference_timeout" and self._try_hold(
+                after
+            ):
                 return
             self._mark_paused("reference_timeout", after)
             return
@@ -726,11 +751,23 @@ class Producer:
             fresh, current_generation = self._reference_validation(guard_after)
             if not fresh and self._try_hold(guard_after):
                 return
-            reason = "reference_gap" if fresh and current_generation != generation else "reference_timeout"
+            reason = (
+                "reference_gap"
+                if fresh and current_generation != generation
+                else "reference_timeout"
+            )
             self._mark_paused(reason, guard_after)
 
-    def _send(self, target, source_seq, source_runtime, after, guard,
-              generation=None, hold_since=None):
+    def _send(
+        self,
+        target,
+        source_seq,
+        source_runtime,
+        after,
+        guard,
+        generation=None,
+        hold_since=None,
+    ):
         q_sdk = self.layout.encode(target)
         zeros = np.zeros_like(q_sdk)
         frame = self.transport.make_external_target(
@@ -746,27 +783,51 @@ class Producer:
             kp=self.layout.encode(self.robot.kp),
             kd=self.layout.encode(self.robot.kd),
         )
+        if (
+            isinstance(self.reference, StandReference)
+            and self.reference.stream is not None
+        ):
+            check = getattr(self.reference.stream, "check", None)
+            if check:
+                check()
+        if self.events:
+            self.events.monitor.stage = "DDS write"
         try:
             with guard as guard_ready:
                 if not guard_ready:
                     return False
                 if hold_since is not None:
                     now = self.clock.monotonic_ns()
-                    if now - hold_since >= MAX_HOLD_NS or now - self.state_mono > self.feedback_timeout_ns:
+                    if (
+                        now - hold_since >= MAX_HOLD_NS
+                        or now - self.state_mono > self.feedback_timeout_ns
+                    ):
                         return False
                 self.transport.write_external_target(frame)
                 if hold_since is None:
                     self.hold_candidate = None
-                    if isinstance(self.reference, StandReference) and self.reference.live:
+                    if (
+                        isinstance(self.reference, StandReference)
+                        and self.reference.live
+                    ):
                         context = self._tracking_context(self.state)
                         if context is not None:
                             self.hold_candidate = (
-                                context, self.reference.stream.activation, after, target.copy()
+                                context,
+                                self.reference.stream.activation,
+                                after,
+                                target.copy(),
                             )
         except Exception as exc:
             self.stats["write_failures"] += 1
-            self._emit("write_failed", after, detail=str(exc))
+            if self._pause_reason != "write_failed":
+                self._emit("write_failed", after, detail=str(exc))
+            # A failed write consumes neither the sequence nor its scheduled slot.
+            self._pause_reason = "write_failed"
+            self.policy_generation = None
             self.hold_candidate = None
+            if self.events:
+                self.events.monitor.suspend("CONTROL")
             return True  # Transport failure already reported, not a reference gap.
 
         completed = self.clock.monotonic_ns()
@@ -777,58 +838,64 @@ class Producer:
         self.next_publish_ns = (
             scheduled if scheduled > completed else completed + self.target_period_ns
         )
-        if self.last_send_ns is not None and completed - self.last_send_ns > 2 * self.target_period_ns:
-            self._emit("target_gap", completed, gap_ms=(completed - self.last_send_ns) / 1e6,
-                       sequence=self.last_sequence, source_state_seq=source_seq)
-        self.last_send_ns = completed
+        if self.events:
+            if hold_since is None:
+                self.events.monitor.observe("CONTROL", completed)
+                self.events.monitor.stage = "waiting for next control tick"
+            else:
+                self.events.monitor.suspend("CONTROL")
         if hold_since is not None:
             self.hold_count += 1
             if self.hold_count == 1:
                 self.hold_start_ns = hold_since
-                self._emit("hold_started", completed, sequence=self.last_sequence,
-                           source_state_seq=source_seq, limit_ms=MAX_HOLD_NS // 1_000_000,
-                           reason=self.reference.reference_status(self.clock.wall_ns()))
+                self._emit(
+                    "hold_started",
+                    completed,
+                    sequence=self.last_sequence,
+                    source_state_seq=source_seq,
+                    limit_ms=MAX_HOLD_NS // 1_000_000,
+                    reason=self.reference.reference_status(self.clock.wall_ns()),
+                )
             return True
         if self.hold_count:
-            self._emit("hold_recovered", completed, held_targets=self.hold_count,
-                       elapsed_ms=(completed - self.hold_start_ns) / 1e6,
-                       sequence=self.last_sequence, source_state_seq=source_seq)
+            self._emit(
+                "hold_recovered",
+                completed,
+                held_targets=self.hold_count,
+                elapsed_ms=(completed - self.hold_start_ns) / 1e6,
+                sequence=self.last_sequence,
+                source_state_seq=source_seq,
+            )
             self.hold_count = 0
         if isinstance(self.reference, StandReference):
             if self.last_sequence == 1:
                 self._emit("stand_reference", completed)
-            elif self.reference.live and self.reference.last_sent_generation != generation:
+            elif (
+                self.reference.live
+                and self.reference.last_sent_generation != generation
+            ):
                 self._emit("pico_aligned", completed, generation=generation)
             self.reference.last_sent_generation = generation
         self._mark_streaming(completed, self.last_sequence)
-        if self.last_sequence == 1 or self.last_sequence % 50 == 0:
-            self._emit(
-                "target",
-                completed,
-                sequence=self.last_sequence,
-                source_state_seq=source_seq,
-                runtime_id=source_runtime.hex(),
-            )
-
         return True
-
-    # -- run loop ------------------------------------------------------------
 
     def step(self):
         now_mono = self.clock.monotonic_ns()
         now_wall = self.clock.wall_ns()
         self._drain_states(now_mono)
         self._poll_reference(now_mono, now_wall)
-        self.fps_report = None
         self._maybe_publish(now_mono)
-        if self.fps_report:
-            self._emit(**self.fps_report)
         return now_mono
 
     def run(self, seconds=0.0):
         start = self.clock.monotonic_ns()
         try:
             while seconds <= 0 or self.clock.monotonic_ns() - start < seconds * 1e9:
+                if (
+                    isinstance(self.reference, StandReference)
+                    and self.reference.stream is not None
+                ):
+                    self.reference.stream.check()
                 self.step()
                 self.clock.sleep(LOOP_PERIOD_S)
         except KeyboardInterrupt:
@@ -876,84 +943,6 @@ class Producer:
         }
 
 
-def _operator_log(record):
-    event = record["event"]
-    if event in ("inference_fps", "inference_drop"):
-        print(f"[SDK producer] {format_fps(record)}", file=sys.stderr, flush=True)
-        return
-    if event == "hold_started":
-        state = "WARNING"
-        hint = (f"PICO {record['reason']}, holding last target at seq={record['sequence']} "
-                f"for up to {record['limit_ms']} ms from the last live target.")
-    elif event == "hold_recovered":
-        state = "RECOVERED"
-        hint = f"Live targets resumed after {record['held_targets']} held targets."
-    elif event == "target_gap":
-        state = "WARNING"
-        hint = f"Target send gap {record['gap_ms']:.1f} ms at seq={record['sequence']}."
-    elif event == "streaming":
-        state = "STREAMING"
-        hint = f"Sending DDS targets from seq={record['sequence']}; SDK takeover is separate."
-    elif event == "stand_reference":
-        state = "STAND"
-        hint = "Using SDK initialization pose. Press PICO X from preview to track live."
-    elif event == "pico_aligned":
-        state = "PICO LIVE"
-        hint = "Yaw aligned. Sending live policy targets."
-    elif event == "stream_paused":
-        state = "NOT STREAMING"
-        reason = record["reason"]
-        if reason == "reference_timeout":
-            hint = {
-                "no_frames": "No reference frames. Check the PICO publisher terminal.",
-                "stale": "Reference frames stopped. Check PICO body tracking and publisher.",
-                "paused": "Publisher is paused. Press X on the PICO controller to stream.",
-                "buffering": "Receiving reference frames; waiting for the policy window.",
-            }.get(record.get("reference_status"), "No usable reference window.")
-        else:
-            hint = {
-                "no_state": "No SDK state. Check runtime, DDS domain and interface.",
-                "feedback_timeout": "SDK state stopped arriving.",
-                "feedback_invalid": "SDK feedback is not usable.",
-                "reference_gap": "Reference stream changed or dropped frames; waiting for a fresh window.",
-            }.get(reason, reason)
-        if record.get("detail"):
-            hint = f"{hint} {record['detail']}"
-        hint = f"{hint} ({reason}; last target={record['last_sequence']})"
-    elif event.endswith("_failed"):
-        state = "ERROR"
-        hint = f"{event}: {record.get('detail', '')}"
-    else:
-        return
-    print(f"[SDK producer] {state} — {hint}", file=sys.stderr, flush=True)
-
-
-def run_sdk_producer(
-    robot, *, connect: str, domain: int, layout, seconds=0.0, log_format="human"
-) -> dict:
-    from pathlib import Path
-
-    from .motion import MotionStream
-
-    names = json.loads(Path(layout).read_text())
-    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-        raise ValueError("--layout must be a JSON list of ordered joint names")
-    mapping = JointLayout.from_names(names, robot.names)
-    reference = MotionStream(robot, connect=connect, track_freshness=True)
-    try:
-        transport = DdsTransport(domain)
-        producer = Producer(
-            robot,
-            mapping,
-            transport,
-            reference,
-            logger=_operator_log if log_format == "human" else None,
-        )
-        return {**producer.run(seconds=seconds), "policy": str(robot.policy_path)}
-    finally:
-        reference.close()
-
-
 class StandReference:
     """Publish stand until the first complete X-enabled PICO window."""
 
@@ -969,11 +958,19 @@ class StandReference:
         self.live = False
 
         def window(values):
-            return np.repeat(np.asarray(values, dtype=np.float32)[None, None], 12, axis=1)
+            return np.repeat(
+                np.asarray(values, dtype=np.float32)[None, None], 12, axis=1
+            )
 
-        if not isinstance(target_position, dict) or set(target_position) != set(robot.names):
-            raise ValueError("SDK initialization target must cover exactly the policy joints")
-        target = np.array([target_position[name] for name in robot.names], dtype=np.float64)
+        if not isinstance(target_position, dict) or set(target_position) != set(
+            robot.names
+        ):
+            raise ValueError(
+                "SDK initialization target must cover exactly the policy joints"
+            )
+        target = np.array(
+            [target_position[name] for name in robot.names], dtype=np.float64
+        )
         if target.shape != robot.q0.shape or not np.isfinite(target).all():
             raise ValueError("SDK initialization requires one finite angle per joint")
         # Keep the trained observation and action offsets independent of the reference.
@@ -1012,100 +1009,28 @@ class StandReference:
         return nullcontext(generation == self.reference_generation)
 
 
-class _BridgeLog:
-    """Keep disk and terminal writes off the producer thread."""
-
-    def __init__(self, directory, human):
-        self.path = directory / f"sdk-stand-{time.time_ns()}-{os.getpid()}.jsonl"
-        self.human = human
-        self.pending = queue.Queue(maxsize=1024)
-        self.dropped = 0
-        self.worker = threading.Thread(target=self._write, daemon=True)
-        self.worker.start()
-
-    def __call__(self, record):
-        try:
-            self.pending.put_nowait(dict(record, dropped_logs=self.dropped))
-        except queue.Full:
-            self.dropped += 1
-
-    def _write(self):
-        output = None
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            output = self.path.open("x", buffering=1)
-            if self.human:
-                print(f"[SDK producer] Log {self.path}", file=sys.stderr)
-        except OSError as exc:
-            print(f"Bridge log unavailable: {exc}", file=sys.stderr)
-        try:
-            for record in iter(self.pending.get, None):
-                if output:
-                    try:
-                        print(json.dumps(record), file=output)
-                    except OSError as exc:
-                        print(f"Bridge log failed: {exc}", file=sys.stderr)
-                        output = None
-                (_operator_log if self.human else Producer._default_logger)(record)
-        finally:
-            if output:
-                output.close()
-
-    def close(self):
-        try:
-            self.pending.put(None, timeout=1)
-        except queue.Full:
-            return
-        self.worker.join(timeout=2)
-
-
-def run_sdk_stand(
-    *, config, domain=None, seconds=0.0, log_format="human", policy=None,
-    connect="tcp://127.0.0.1:28701",
-):
-    from .motion import MotionStream
+def run_producer(*, config, policy, stand_only, seconds, events, endpoint=None):
     from .robot import Robot
+    from .publish import live_reference
 
-    run = json.loads(config.read_text())
-    instance_path = config.parent / run["robot_instance"]
-    instance = json.loads(instance_path.read_text())
-    model = json.loads((instance_path.parent / instance["robot_model"]).read_text())
-    names = [joint["name"] for joint in model["joints"]]
-    robot = Robot(policy=policy)
-    layout = JointLayout.from_names(names, robot.names)
-    if run["application"]["supervision"]["target_period_us"] != TARGET_PERIOD_US:
-        raise ValueError("The teleop policy requires a 20 ms target period")
-    target_position = run["application"]["initialization"]["target_position"]
-    dds = run["dds"]
-    if dds["interface"] == "lo":
-        os.environ.setdefault(
-            "CYCLONEDDS_URI",
-            '<CycloneDDS><Domain id="any"><General><Interfaces>'
-            '<NetworkInterface name="lo"/></Interfaces></General></Domain></CycloneDDS>',
-        )
-    stream = MotionStream(
-        robot, connect=connect, track_freshness=True, pico_after_ns=time.time_ns()
+    robot = Robot(policy)
+    deployment = load_deployment(config, robot)
+    os.environ["CYCLONEDDS_URI"] = deployment.uri
+    layout = JointLayout.from_names(deployment.names, robot.names)
+    source = (
+        nullcontext(None)
+        if stand_only
+        else live_reference(robot, events, endpoint=endpoint)
     )
-    from .paths import ROOT
-
-    log = _BridgeLog(ROOT / "reports", log_format == "human")
-    try:
-        reference = StandReference(robot, target_position, stream)
+    with source as stream:
+        reference = StandReference(robot, deployment.target, stream)
         producer = Producer(
-            robot=robot,
-            layout=layout,
-            transport=DdsTransport(dds["domain"] if domain is None else domain),
-            reference=reference,
-            logger=log,
+            robot,
+            layout,
+            DdsTransport(deployment.domain),
+            reference,
+            events=events,
+            logger=events.producer,
+            limits=deployment.limits,
         )
-        log(dict(event="startup", policy=str(robot.policy_path), connect=connect,
-                 config=str(config), hold_limit_ms=MAX_HOLD_NS // 1_000_000,
-                 wall_ns=time.time_ns(), monotonic_ns=time.monotonic_ns()))
-        return {
-            **producer.run(seconds),
-            "mode": "sdk_stand_policy",
-            "policy": str(robot.policy_path),
-        }
-    finally:
-        log.close()
-        stream.close()
+        return producer.run(seconds)

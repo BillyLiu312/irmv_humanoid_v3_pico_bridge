@@ -8,7 +8,9 @@ import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .paths import SCENE, write_json
+from .paths import write_json
+from .description import scene_path
+from .robot import mesh_z_bounds
 
 # One source point per task, matching GMR's source-keyed task dictionaries.
 CORRESPONDENCE = {
@@ -64,28 +66,9 @@ def calibration_pose(robot, *, arms_down=False):
     if arms_down:
         for side in ("left", "right"):
             q[7 + robot.names.index(f"{side}_elbow_joint")] = np.pi / 2
-    d = mujoco.MjData(robot.model)
-    d.qpos[:] = q
-    mujoco.mj_forward(robot.model, d)
-    points = []
-    for g in range(robot.model.ngeom):
-        if (
-            not robot.model.geom_contype[g]
-            or robot.model.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH
-        ):
-            continue
-        mesh = robot.model.geom_dataid[g]
-        start, count = robot.model.mesh_vertadr[mesh], robot.model.mesh_vertnum[mesh]
-        pts = (
-            robot.model.mesh_vert[start : start + count]
-            @ d.geom_xmat[g].reshape(3, 3).T
-            + d.geom_xpos[g]
-        )
-        points.append(pts)
-    vertices = np.concatenate(points)
-    q[2] += 0.002 - vertices[:, 2].min()
-    height = float(vertices[:, 2].max() - vertices[:, 2].min())
-    return q, height
+    q = robot.grounded(q[7:])
+    low, high = mesh_z_bounds(robot.model, q, collision=False)
+    return q, high - low
 
 
 def robot_as_human(robot, qpos):
@@ -170,6 +153,7 @@ def make_calibration(
         "ik_match_table1": table1,
         "ik_match_table2": table2,
         "irmv_calibration": {
+            "method": "arms-down-v1",
             "synthetic": synthetic,
             "robot_model_sha256": robot.calibration_fingerprint,
             "actual_human_height_m": actual_human_height,
@@ -202,7 +186,7 @@ class Retargeter:
             raise ValueError(
                 "Synthetic calibration cannot be used for live Pico; calibrate first"
             )
-        ROBOT_XML_DICT["irmv"] = SCENE
+        ROBOT_XML_DICT["irmv"] = scene_path()
         IK_CONFIG_DICT.setdefault("xrobot", {})["irmv"] = calibration_path
         self.gmr = GeneralMotionRetargeting("xrobot", "irmv", verbose=False)
         self.foot_meshes = []
@@ -256,7 +240,7 @@ class Retargeter:
             raise ValueError("Retarget result violates IRMV joint limits")
         if self.foot_meshes:
             self.data.qpos[:] = qpos
-            mujoco.mj_kinematics(self.robot.model, self.data)
+            mujoco.mj_fwdPosition(self.robot.model, self.data)
             lowest = min(
                 np.min(vertices @ self.data.geom_xmat[g].reshape(3, 3)[2])
                 + self.data.geom_xpos[g, 2]
@@ -306,13 +290,19 @@ class PicoInput:
         self.body_status = "unavailable"
         if not self.sdk.is_body_data_available():
             return None
+        timestamp = getattr(self.sdk, "get_body_timestamp_ns", None)
+        stamp = timestamp() if timestamp is not None else 0
+        if stamp and stamp == self._body_key and fresh_only:
+            self.body_status = "unchanged"
+            return None
         raw = np.asarray(self.sdk.get_body_joints_pose(), dtype=np.float64)
         if raw.shape != (24, 7) or not np.isfinite(raw).all():
             raise ValueError("Expected finite XRoboToolkit body data [24,7]")
         if np.any(np.linalg.norm(raw[:, 3:7], axis=-1) < 0.5):
             raise ValueError("Invalid XRoboToolkit orientation")
-        timestamp = getattr(self.sdk, "get_body_timestamp_ns", None)
-        stamp = timestamp() if timestamp is not None else 0
+        if timestamp and timestamp() != stamp:
+            self.body_status = "updating"
+            return None
         self.body_timestamp_ns = int(stamp)
         key = stamp if stamp > 0 else raw.tobytes()
         now = time.monotonic()
@@ -330,9 +320,6 @@ class PicoInput:
             n: [p.tolist(), q.tolist()]
             for n, p, q in zip(XROBOT_NAMES, positions, quats)
         }
-
-    def buttons(self):
-        return {n: bool(getattr(self.sdk, f"get_{n}_button")()) for n in "ABXY"}
 
     def close(self):
         if hasattr(self.sdk, "close"):

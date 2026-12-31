@@ -3,12 +3,12 @@ __pycache__/
 .pytest_cache/
 external/
 artifacts/
-reports/*.npz
-reports/*.mp4
+reports/
+*.onnx
+configs/xrobot_to_irmv.before-knee30.json
 MUJOCO_LOG.TXT
 *.egg-info/
 configs/xrobot_to_irmv.calibrated*.json
-reports/*.jsonl
 dist/
 .ruff_cache/
 build/sdk_dds/
@@ -18,10 +18,4 @@ tests.xml
 .env.*
 *.pem
 *.key
-reports/*
-!reports/validation.json
-!reports/irmv_humanoid_v3_standalone_validation.json
-!reports/irmv_humanoid_v1_2_visualization_validation.json
-!reports/irmv_humanoid_v1_2_contact_sheet.png
-!reports/irmv_humanoid_v3_description_20261210_validation.json
-!reports/irmv_humanoid_v3_description_20261210_standalone_validation.json
+.superpowers/

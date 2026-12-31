@@ -1,113 +1,77 @@
-from __future__ import annotations
-
-from pathlib import Path
-from types import SimpleNamespace
-
 import numpy as np
-import onnxruntime as ort
 
-from .paths import POLICY
-from sim2real.rl_policy.observations.supermimic import (
-    proprio_history,
-    root_quat_history,
-    ref_joint_pos,
-    ref_anchor,
+from .contract import PolicyModel
+from sim2real.utils.math import (
+    projected_yaw_quat,
+    quat_conjugate,
+    quat_mul,
+    quat_rotate_inverse_numpy,
 )
+
+DOWN = np.array([[0.0, 0.0, -1.0]])
+ZERO = np.zeros(25)
 
 
 class TrackingPolicy:
-    """Actual upstream supermimic observations and the unmodified trained ONNX."""
+    """SuperMimic v1: histories in policy order, IO in description order."""
 
-    def __init__(self, robot, io, reference, policy=None):
+    def __init__(self, robot, io, reference):
         self.robot, self.io = robot, io
-        self.policy_path = (
-            POLICY if policy is None else Path(policy).expanduser().absolute()
-        )
-        if not self.policy_path.is_file():
-            raise FileNotFoundError(f"ONNX policy file not found: {self.policy_path}")
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 2
-        opts.inter_op_num_threads = 1
-        self.session = ort.InferenceSession(
-            str(self.policy_path), sess_options=opts, providers=["CPUExecutionProvider"]
-        )
-        expected = {
-            "proprio": [810],
-            "root_quat_hist": [80],
-            "ref_joint_pos": [300],
-            "ref_root": [84],
-        }
-        assert {x.name: x.shape for x in self.session.get_inputs()} == expected
-        assert [(x.name, x.shape) for x in self.session.get_outputs()] == [
-            ("action", [25])
-        ]
-        self.sp = SimpleNamespace(joint_names=robot.names)
-        self._read_state()
-        self.env = SimpleNamespace(
-            state_processor=self.sp,
-            policy_joint_names=robot.names,
-            joint_names_simulation=robot.names,
-            body_names_simulation=robot.bodies,
-            motion_joint_names=robot.names,
-            motion_body_names=robot.bodies,
-            default_dof_angles=robot.q0,
-            robot_cfg=robot.cfg,
-            motion_config=robot.deploy["motion"],
-            motion_future_steps=np.arange(-1, 11),
-            motion_data=reference,
-        )
-        self.obs = {
-            "proprio": proprio_history(env=self.env, history_steps=10),
-            "root_quat_hist": root_quat_history(env=self.env, history_steps=10),
-            "ref_joint_pos": ref_joint_pos(
-                env=self.env, future_steps=list(range(-1, 11))
-            ),
-            "ref_root": ref_anchor(env=self.env, future_steps=list(range(-1, 11))),
-        }
-        self.previous_action = np.zeros(25, dtype=np.float32)
+        self.model: PolicyModel = robot.policy
+        self.proprio = np.empty((10, 81), np.float32)
+        self.roots = np.empty((10, 8), np.float32)
+        self.ref_root = np.empty((12, 7), np.float32)
+        self.previous_action = np.zeros(25, np.float32)
         self.reset(reference)
 
-    def _read_state(self):
-        s = self.io.read_state()
-        self.sp.joint_pos = s.qpos[7:]
-        self.sp.joint_vel = s.qvel[6:]
-        self.sp.root_quat_w = s.qpos[3:7]
-        self.sp.root_ang_vel_b = s.qvel[3:6]
-
     def reset(self, reference):
-        self.env.motion_data = reference
-        self._read_state()
         self.previous_action.fill(0)
-        for term in self.obs.values():
-            term.reset()
-        self._fresh = True
+        self.offset = None
 
     def target(self, reference):
-        """Compute ``(action, q_target)`` without touching the command lane."""
-        self.env.motion_data = reference
-        self._read_state()
-        if not self._fresh:
-            for term in self.obs.values():
-                term.update({"action": self.previous_action})
+        state = self.io.read_state()
+        root = state.qpos[3:7]
+        ref = reference.body_quat_w[0, :, 0]
+        first = self.offset is None
+        if first:
+            self.offset = quat_mul(
+                projected_yaw_quat(ref[0]), quat_conjugate(projected_yaw_quat(root))
+            )
         else:
-            # Reset already inserted the first frame, do not add a duplicate tick.
-            self._fresh = False
-        feeds = {
-            name: term.compute().astype(np.float32) for name, term in self.obs.items()
-        }
-        if any(not np.isfinite(v).all() for v in feeds.values()):
+            self.proprio[:-1] = self.proprio[1:]
+            self.roots[:-1] = self.roots[1:]
+        m = self.model
+        frame = self.proprio[-1]
+        frame[:25] = state.qpos[7:][m.to_policy] - m.q0
+        frame[25:50] = state.qvel[6:][m.to_policy]
+        frame[50:53] = state.qvel[3:6]
+        frame[53:56] = quat_rotate_inverse_numpy(root[None], DOWN)[0]
+        frame[56:] = self.previous_action
+        self.roots[-1, :4] = quat_mul(self.offset, root)
+        self.roots[-1, 4:] = ref[0]
+        if first:
+            self.proprio[:] = frame
+            self.roots[:] = self.roots[-1]
+        self.ref_root[:, :3] = reference.body_pos_w[0, :, 0]
+        self.ref_root[:, 3:] = ref
+        self.last_feeds = dict(
+            proprio=self.proprio.ravel(),
+            root_quat_hist=self.roots.ravel(),
+            ref_joint_pos=np.take(reference.joint_pos[0], m.to_policy, axis=1)
+            .astype(np.float32, copy=False)
+            .ravel(),
+            ref_root=self.ref_root.ravel(),
+        )
+        if not all(np.isfinite(x).all() for x in self.last_feeds.values()):
             raise ValueError("Non-finite policy observation")
-        action = self.session.run(["action"], feeds)[0]
-        if not np.isfinite(action).all():
-            raise FloatingPointError("Non-finite ONNX action")
-        target = self.robot.q0 + self.robot.scale * action
-        self.previous_action = action.copy()
-        self.last_feeds = feeds
-        return action, target
+        action = m.session.run(["action"], self.last_feeds)[0]
+        target = m.q0 + m.scale * action
+        if not np.isfinite(target).all():
+            raise FloatingPointError("Non-finite ONNX action or target")
+        self.previous_action = action
+        return action, target[m.to_robot]
 
     def step(self, reference):
         action, target = self.target(reference)
-        self.io.write_command(
-            target, np.zeros(25), np.zeros(25), self.robot.kp, self.robot.kd
-        )
+        self.io.write_command(target, ZERO, ZERO, self.robot.kp, self.robot.kd)
         return action, target
